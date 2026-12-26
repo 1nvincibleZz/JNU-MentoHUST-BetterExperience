@@ -19,6 +19,8 @@ $arguments = @('/nologo', '/target:winexe', '/platform:anycpu', '/codepage:65001
   "/resource:$root\..\VS2012\MentoHUST\res\jnu_emblem_official.png,MentoHUST.Desktop.Emblem.png",
   "/resource:$root\Assets\HeaderHD.png,MentoHUST.Desktop.HeaderHD.png",
   "/resource:$root\Assets\AppIcon.ico,MentoHUST.Desktop.AppIcon.ico",
+  "/resource:$root\Assets\TrayOnline.ico,MentoHUST.Desktop.TrayOnline.ico",
+  "/resource:$root\Assets\TrayOffline.ico,MentoHUST.Desktop.TrayOffline.ico",
   "/resource:$root\StartHotspot.ps1,MentoHUST.Desktop.StartHotspot.ps1",
     "$root\Program.cs", "$root\AssemblyInfo.cs", "$root\EmbeddedEngine.cs", "$root\SessionDraft.cs", "$root\EngineContract.cs", "$root\StartupAuthentication.cs",
   "$root\AutomaticReconnection.cs", "$root\WindowsNetworkStatus.cs", "$root\DiagnosticLog.cs", "$root\Feedback.cs",

@@ -888,17 +888,14 @@ namespace MentoHUST.Desktop
             automaticMinimizeVersion++;
             if (tray == null) {
                 tray = new Forms.NotifyIcon { Text = "MentoHUST4JNU" };
-                using (var stream = Program.Resource("AppIcon.ico")) {
-                    int size = Forms.SystemInformation.SmallIconSize.Width;
-                    trayIcon = new System.Drawing.Icon(stream, size, size);
-                    tray.Icon = trayIcon;
-                }
                 tray.DoubleClick += delegate { RestoreFromTray(); };
                 tray.ContextMenuStrip = new Forms.ContextMenuStrip();
                 tray.ContextMenuStrip.Items.Add("显示窗口", null, delegate { RestoreFromTray(); });
                 tray.ContextMenuStrip.Items.Add("退出", null, delegate { window.Close(); });
             }
-            tray.Visible = true; window.Hide(); UpdateTray();
+            // Set the state before the shell sees the icon, including on re-entry.
+            UpdateTray(true);
+            tray.Visible = true; window.Hide();
         }
 
         private void RestoreFromTray() { automaticMinimizeVersion++; outage.Reset(); window.Show(); window.WindowState = WindowState.Normal; window.Activate(); if (tray != null) tray.Visible = false; }
@@ -1252,7 +1249,9 @@ namespace MentoHUST.Desktop
                 OpenSettings(); await Task.Delay(250);
                 await CheckKeyboardFocusNavigationAsync(); Capture(directory, "settings-keyboard-focus");
                 CancelSettings(); await Task.Delay(250);
-                MinimizeToTray(); Require(!window.IsVisible && tray.Visible && tray.Text.StartsWith("MentoHUST4JNU · ") && statusIcon != null, "Tray shows the connection state");
+                MinimizeToTray();
+                Require(!window.IsVisible && tray.Visible && tray.Text.StartsWith("MentoHUST4JNU · ") &&
+                    tray.Icon != null && trayIconResource == "TrayOffline.ico", "Idle tray must show the red cross");
                 RestoreFromTray(); Require(window.IsVisible && !tray.Visible, "Tray restores window");
                 var alerts = new OutageTracker();
                 Func<int,bool,bool,TrayNotice> notice = (seconds, lost, restored) => alerts.Observe(TimeSpan.FromSeconds(seconds), lost, restored);
@@ -1263,7 +1262,7 @@ namespace MentoHUST.Desktop
                 Require(notice(100,true,false) == TrayNotice.None && notice(120,false,false) == TrayNotice.None &&
                     notice(135,true,false) == TrayNotice.None && notice(140,false,true) == TrayNotice.None,
                     "Short or uncertain outages should not cause tray notices");
-                await CheckDelayedMinimizeAsync();
+                await CheckDelayedMinimizeAsync(directory);
                 File.WriteAllText(Path.Combine(directory, "checks.txt"), "WPF_UI_CHECKS_PASS\nSingle window; combo selection; draft editing; password reveal; validation; option sync; rollback; apply; tray.\nMinimum window; long adapter display; scrollbar commands; data package fields reachable.\n" +
                     "No programmatic click-style outlines; local Tab routing preserves keyboard focus cue.\n" +
                     "Checkbox animation settles correctly after check, uncheck and rapid toggles.\n" +
@@ -1271,6 +1270,7 @@ namespace MentoHUST.Desktop
                     "Account/password-only editing; empty input rejected; existing IP preserved; new account IP defaults to 0.0.0.0.\n" +
                     "Hotspot option defaults off; help tooltip opens; cancel rolls back; apply and reload preserve option. No hotspot action invoked by UI tests.\n" +
                     "Automatic tray delay: visible connected status for at least 500 ms; disconnect and manual restore cancel pending hide; disabled option leaves window visible. Isolated UI state only.\n" +
+                    "Tray icons: idle, checking, online, no Internet, link down, unknown, recovery and re-entry. Native icon frames saved.\n" +
                     "Startup: account/parameter options enabled and synchronized; cancel has no registration effect; apply and reload use isolated memory registration.\n" +
                     "Reconnect: both modes share the delay, default off, settings saved. Tray alerts are debounced and deduplicated.\n" +
                     "Appearance: one light layout. Connected label and internet status independent. Report redaction, timing, EAP, environment advice and TXT snapshots checked.\n" +
@@ -1281,13 +1281,23 @@ namespace MentoHUST.Desktop
             } finally { window.Close(); }
         }
 
-        private async Task CheckDelayedMinimizeAsync()
+        private void CaptureTrayIcon(string directory, string name)
+        {
+            var image = Imaging.CreateBitmapSourceFromHIcon(tray.Icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            using (var file = File.Create(Path.Combine(directory, "tray-" + name + ".png"))) encoder.Save(file);
+        }
+
+        private async Task CheckDelayedMinimizeAsync(string directory)
         {
             bool originalAutoMinimize = committed.AutoMinimize, originalRunning = authenticationRunning;
             AuthenticationState originalState = currentState;
+            var originalNetwork = network;
             try {
                 // Only the dedicated UI check invokes this in-memory state; no engine event or START is sent.
                 committed.AutoMinimize = true; authenticationRunning = true; currentState = AuthenticationState.Connected;
+                network = null;
                 UpdateAuthenticationControls();
                 var timer = System.Diagnostics.Stopwatch.StartNew();
                 Task pending = MinimizeAfterSuccessAsync();
@@ -1295,7 +1305,30 @@ namespace MentoHUST.Desktop
                 Require(window.IsVisible && Get<TextBlock>("StateText").Text == "已认证", "Connected state must be visible before delayed hide");
                 await pending;
                 Require(timer.ElapsedMilliseconds >= 500 && !window.IsVisible && tray.Visible, "Automatic tray hide must wait at least half a second");
+                Require(trayIconResource == "AppIcon.ico" && tray.Text.Contains("正在检查联网状态"), "Authentication alone cannot show a green check");
+                CaptureTrayIcon(directory, "pending");
+                ObserveNetwork(new NetworkObservation { LinkUp = true, Internet = true });
+                Require(trayIconResource == "TrayOnline.ico" && tray.Text.Contains("互联网可用"), "Online tray badge");
+                CaptureTrayIcon(directory, "online");
+                var green = tray.Icon;
+                UpdateTray();
+                Require(ReferenceEquals(green, tray.Icon), "An unchanged status must reuse its icon");
+                ObserveNetwork(new NetworkObservation { LinkUp = true, Internet = false });
+                Require(trayIconResource == "TrayOffline.ico" && tray.Text.Contains("未检测到互联网"), "Loss of Internet must clear the green check");
+                CaptureTrayIcon(directory, "offline");
+                var red = tray.Icon;
+                ObserveNetwork(new NetworkObservation { LinkUp = false });
+                Require(ReferenceEquals(red, tray.Icon) && tray.Text.Contains("网卡未连接"), "Link loss keeps the red cross and updates its tooltip");
+                ObserveNetwork(new NetworkObservation { LinkUp = true });
+                Require(trayIconResource == "AppIcon.ico", "Unknown Internet status must show the plain seal");
+                ObserveNetwork(new NetworkObservation { LinkUp = true, Internet = true });
+                Require(trayIconResource == "TrayOnline.ico", "Recovery restores the green check");
                 RestoreFromTray();
+                currentState = AuthenticationState.Failed;
+                MinimizeToTray();
+                Require(trayIconResource == "TrayOffline.ico" && tray.Text.Contains("认证失败"), "No stale green check on re-entry");
+                RestoreFromTray();
+                currentState = AuthenticationState.Connected;
                 pending = MinimizeAfterSuccessAsync();
                 await Task.Delay(150); currentState = AuthenticationState.Disconnected; automaticMinimizeVersion++;
                 await pending;
@@ -1310,6 +1343,7 @@ namespace MentoHUST.Desktop
             } finally {
                 automaticMinimizeVersion++;
                 committed.AutoMinimize = originalAutoMinimize; authenticationRunning = originalRunning; currentState = originalState;
+                network = originalNetwork;
                 if (!window.IsVisible) RestoreFromTray();
                 UpdateAuthenticationControls();
             }
@@ -1424,9 +1458,9 @@ namespace MentoHUST.Desktop
                 Get<ComboBox>("AdapterChoice").ItemsSource = new[] { testAdapter }; Get<ComboBox>("AdapterChoice").SelectedIndex = 0;
                 committed.AutoReconnect = true;
                 reconnectionFactory = seconds => new AutomaticReconnection(0, 5, 0);
-                bool link = true;
+                bool link = true, internet = true;
                 string probedAdapter = null;
-                reconnectionProbe = (id, token) => { probedAdapter = id; return Task.FromResult(new NetworkObservation { LinkUp = link }); };
+                reconnectionProbe = (id, token) => { probedAdapter = id; return Task.FromResult(new NetworkObservation { LinkUp = link, Internet = link && internet }); };
                 await ToggleAuthenticationAsync();
                 Require(client.Starts == 1 && reconnection == null, "No monitor before the initial successful authentication");
                 currentState = AuthenticationState.Failed; BeginReconnectionMonitoring();
@@ -1436,20 +1470,29 @@ namespace MentoHUST.Desktop
                 Require(reconnection == null, "Disabled option must not start monitoring");
                 committed.AutoReconnect = true;
                 client.OnStop = () => { currentState = AuthenticationState.Disconnected; authenticationRunning = false; };
-                client.OnStart = token => { currentState = AuthenticationState.Connected; return Task.FromResult(0); };
-                BeginReconnectionMonitoring(); await Task.Delay(35);
+                client.OnStart = token => { currentState = AuthenticationState.Connected; internet = true; return Task.FromResult(0); };
+                BeginReconnectionMonitoring();
+                for (int n = 0; n < 200 && (network == null || network.Internet != true); n++) await Task.Delay(5);
                 Require(client.Starts == 1 && reconnection.IsActive, "Healthy connection requires no extra START");
-                link = false;
+                MinimizeToTray();
+                Require(trayIconResource == "TrayOnline.ico", "Healthy monitored adapter must show a green check");
+                link = false; internet = false;
                 for (int n = 0; n < 200 && !reconnection.IsWaiting; n++) await Task.Delay(5);
                 Require(client.Starts == 1 && reconnection.IsWaiting && Get<Button>("Authenticate").IsEnabled &&
                     Get<TextBlock>("AuthenticateLabel").Text == "取消重连", "Unplugged link waits with a usable cancel button");
+                Require(trayIconResource == "TrayOffline.ico" && tray.Text.Contains("等待重连"), "Reconnect wait must show a red cross");
+                RestoreFromTray();
                 Capture(directory, "reconnection-waiting");
+                MinimizeToTray();
                 link = true;
                 for (int n = 0; n < 200 && client.Starts < 2; n++) await Task.Delay(5);
                 Require(client.Starts == 2 && client.Stops == 1 && probedAdapter == testAdapter.Id &&
                     client.LastRequest.AdapterKey == testAdapter.Id && client.LastRequest.AccountKey == committed.DefaultAccount,
                     "Reconnect must STOP then START the exact account and selected adapter");
                 Require(handledSuccess, "Reconnect must retain once-only minimize/hotspot success handling");
+                for (int n = 0; n < 200 && reconnection.IsWaiting; n++) await Task.Delay(5);
+                Require(trayIconResource == "TrayOnline.ico" && tray.Text.Contains("互联网可用"), "Monitored recovery must restore the green check");
+                RestoreFromTray();
                 byte[] configBefore = File.ReadAllBytes(configuration.FilePath);
                 await ToggleAuthenticationAsync(); await Task.Delay(30);
                 Require(client.Starts == 2 && reconnection == null && !authenticationRunning && !authenticationBusy &&

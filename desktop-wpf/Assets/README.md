@@ -4,6 +4,6 @@
 
 左侧正式校徽使用校方 PNG 原稿，素材及来源记录位于 [jnu_emblem_source.md](../../VS2012/MentoHUST/res/jnu_emblem_source.md)。运行时裁切校徽、保持图像比例并采用高质量缩放，原始 PNG 不改。
 
-程序文件、窗口及托盘使用从校方 SVG 生成的透明多尺寸 `AppIcon.ico`，去掉外部白色方块，保留圆形校徽内部白色细节。矢量原稿、来源及生成方式见 [AppIcon-source.md](AppIcon-source.md)。
+程序文件与窗口使用从校方 SVG 生成的透明多尺寸 `AppIcon.ico`。托盘根据联网状态切换原校徽、带绿勾的 `TrayOnline.ico` 和带红叉的 `TrayOffline.ico`。三份图标均保留圆形校徽的白色细节，外部透明。矢量原稿、来源及生成方式见 [AppIcon-source.md](AppIcon-source.md)。
 
 两种构建路径均嵌入页眉与校徽。其余字段、按钮、日志与设置页为原生 WPF 控件。

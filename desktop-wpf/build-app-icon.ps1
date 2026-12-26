@@ -17,6 +17,35 @@ if ($drawing.Children.Count -eq 0) { throw 'The official SVG contains no seal pa
 $drawing.Freeze()
 $bounds = $drawing.Bounds
 $extent = [Math]::Max($bounds.Width, $bounds.Height)
+function ConvertTo-IconFrame($bitmap) {
+    $encoder = New-Object Windows.Media.Imaging.PngBitmapEncoder
+    $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+    $stream = New-Object IO.MemoryStream
+    try {
+        $encoder.Save($stream)
+        [pscustomobject]@{ Size = $bitmap.PixelWidth; Bytes = $stream.ToArray() }
+    } finally { $stream.Dispose() }
+}
+
+function Write-IconFile([string]$name, $frames) {
+    $file = [IO.File]::Create((Join-Path $output $name))
+    $writer = [IO.BinaryWriter]::new($file)
+    try {
+        $writer.Write([uint16]0); $writer.Write([uint16]1); $writer.Write([uint16]$frames.Count)
+        $offset = 6 + 16 * $frames.Count
+        foreach ($frame in $frames) {
+            $dimension = if ($frame.Size -eq 256) { 0 } else { $frame.Size }
+            $writer.Write([byte]$dimension); $writer.Write([byte]$dimension)
+            $writer.Write([byte]0); $writer.Write([byte]0)
+            $writer.Write([uint16]1); $writer.Write([uint16]32)
+            $writer.Write([uint32]$frame.Bytes.Length); $writer.Write([uint32]$offset)
+            $offset += $frame.Bytes.Length
+        }
+        foreach ($frame in $frames) { $writer.Write([byte[]]$frame.Bytes) }
+    } finally { $writer.Dispose() }
+    Write-Output "APP_ICON_BUILD_PASS: $output/$name ($($frames.Count) transparent sizes)"
+}
+
 $frames = @()
 foreach ($size in @(16, 20, 24, 32, 40, 48, 64, 128, 256)) {
     $visual = New-Object Windows.Media.DrawingVisual
@@ -35,28 +64,43 @@ foreach ($size in @(16, 20, 24, 32, 40, 48, 64, 128, 256)) {
     $context.Close()
     $bitmap = [Windows.Media.Imaging.RenderTargetBitmap]::new($size, $size, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
     $bitmap.Render($visual)
-    $encoder = New-Object Windows.Media.Imaging.PngBitmapEncoder
-    $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
-    $stream = New-Object IO.MemoryStream
-    try {
-        $encoder.Save($stream)
-        $frames += [pscustomobject]@{ Size = $size; Bytes = $stream.ToArray() }
-    } finally { $stream.Dispose() }
+    $frames += ConvertTo-IconFrame $bitmap
 }
-$file = [IO.File]::Create((Join-Path $output 'AppIcon.ico'))
-$writer = [IO.BinaryWriter]::new($file)
-try {
-    $writer.Write([uint16]0); $writer.Write([uint16]1); $writer.Write([uint16]$frames.Count)
-    $offset = 6 + 16 * $frames.Count
-    foreach ($frame in $frames) {
-        $dimension = if ($frame.Size -eq 256) { 0 } else { $frame.Size }
-        $writer.Write([byte]$dimension); $writer.Write([byte]$dimension)
-        $writer.Write([byte]0); $writer.Write([byte]0)
-        $writer.Write([uint16]1); $writer.Write([uint16]32)
-        $writer.Write([uint32]$frame.Bytes.Length); $writer.Write([uint32]$offset)
-        $offset += $frame.Bytes.Length
-    }
-    foreach ($frame in $frames) { $writer.Write([byte[]]$frame.Bytes) }
-} finally { $writer.Dispose() }
+Write-IconFile 'AppIcon.ico' $frames
 [IO.File]::WriteAllBytes((Join-Path $output 'AppIcon-preview.png'), $frames[-1].Bytes)
-Write-Output "APP_ICON_BUILD_PASS: $output/AppIcon.ico ($($frames.Count) transparent sizes)"
+
+# Compose the seal and its badge before packaging. Drawing a PNG-backed ICO
+# through GDI+ DrawIcon can turn the seal into noise on .NET Framework.
+$emblem = $bitmap
+$white = [Windows.Media.Brushes]::White
+$center = [Windows.Point]::new(18.07,18.07)
+foreach ($state in 'Online','Offline') {
+    $online = $state -eq 'Online'
+    $color = if ($online) { '#0DB878' } else { '#F4585F' }
+    $badge = [Windows.Media.BrushConverter]::new().ConvertFromInvariantString($color)
+    $shape = if ($online) { 'M15.34,18.06 L17.26,20.03 20.86,16.15' } else { 'M16.09,16.09 L20.06,20.06 M20.06,16.09 L16.09,20.06' }
+    $geometry = [Windows.Media.Geometry]::Parse($shape)
+    $trayFrames = foreach ($size in 16,20,24,28,32,36,40,44,48,52,56,60,64) {
+        $width = if ($size -le 20) { if ($online) { 2.10 } else { 2.06 } }
+                 elseif ($online) { 1.75 } else { 1.82 }
+        $pen = [Windows.Media.Pen]::new($white, $width)
+        $pen.StartLineCap = $pen.EndLineCap = [Windows.Media.PenLineCap]::Round
+        $pen.LineJoin = [Windows.Media.PenLineJoin]::Round
+        $visual = [Windows.Media.DrawingVisual]::new()
+        [Windows.Media.RenderOptions]::SetBitmapScalingMode($visual, [Windows.Media.BitmapScalingMode]::HighQuality)
+        $context = $visual.RenderOpen()
+        $pixels = $size * 6
+        $context.PushTransform([Windows.Media.ScaleTransform]::new($pixels/24.0,$pixels/24.0))
+        $context.DrawImage($emblem, [Windows.Rect]::new(0,0,21.75,21.75))
+        $context.DrawEllipse($white,$null,$center,6.52,6.52)
+        $context.DrawEllipse($badge,$null,$center,5.56,5.56)
+        $context.DrawGeometry($null,$pen,$geometry)
+        $context.Pop()
+        $context.Close()
+        $sample = [Windows.Media.Imaging.RenderTargetBitmap]::new($pixels,$pixels,96,96,[Windows.Media.PixelFormats]::Pbgra32)
+        $sample.Render($visual)
+        $frame = [Windows.Media.Imaging.TransformedBitmap]::new($sample,[Windows.Media.ScaleTransform]::new(1/6.0,1/6.0))
+        ConvertTo-IconFrame $frame
+    }
+    Write-IconFile "Tray$state.ico" $trayFrames
+}

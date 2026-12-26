@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -45,7 +44,8 @@ namespace MentoHUST.Desktop
         private readonly Stopwatch trayClock = Stopwatch.StartNew();
         private readonly OutageTracker outage = new OutageTracker();
         private readonly Stopwatch sinceRead = new Stopwatch();
-        private Drawing.Icon statusIcon;
+        private string trayIconResource;
+        private int trayIconSize;
         private int resumeGeneration;
 
         private void BindConnectionStatus()
@@ -67,7 +67,6 @@ namespace MentoHUST.Desktop
             window.Closed += delegate {
                 timer.Stop();
                 if (enableEngine) SystemEvents.PowerModeChanged -= OnPower;
-                if (statusIcon != null) statusIcon.Dispose();
             };
         }
 
@@ -140,46 +139,47 @@ namespace MentoHUST.Desktop
             UpdateTray();
         }
 
-        [DllImport("user32.dll")]
-        private static extern bool DestroyIcon(IntPtr handle);
-        private static Drawing.Icon Badge(Drawing.Icon original, Drawing.Color color)
+        private void SetTrayIcon(string resource)
         {
-            using (var bitmap = new Drawing.Bitmap(32,32))
-            using (var g = Drawing.Graphics.FromImage(bitmap))
-            using (var dot = new Drawing.SolidBrush(color)) {
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                g.DrawIcon(original, new Drawing.Rectangle(0,0,30,30));
-                g.FillEllipse(Drawing.Brushes.White,16,16,16,16);
-                g.FillEllipse(dot,18,18,12,12);
-                var handle = bitmap.GetHicon();
-                try { return (Drawing.Icon)Drawing.Icon.FromHandle(handle).Clone(); }
-                finally { DestroyIcon(handle); }
-            }
+            // Select the finished ICO frame at the shell's small-icon size. Never
+            // redraw a PNG-backed Icon through GDI+ or resize it to a fixed 32 px.
+            int size = Forms.SystemInformation.SmallIconSize.Width;
+            if (resource == trayIconResource && size == trayIconSize) return;
+            Drawing.Icon next;
+            using (var stream = Program.Resource(resource))
+                next = new Drawing.Icon(stream, size, size);
+            var previous = trayIcon;
+            tray.Icon = next;
+            trayIcon = next;
+            trayIconResource = resource;
+            trayIconSize = size;
+            if (previous != null) previous.Dispose();
         }
 
-        private void UpdateTray()
+        private void UpdateTray(bool showing = false)
         {
-            if (tray == null || !tray.Visible || closing) { outage.Reset(); return; }
+            if (tray == null || (!showing && !tray.Visible) || closing) { outage.Reset(); return; }
             bool connected = currentState == AuthenticationState.Connected;
             bool waiting = reconnection != null && reconnection.IsActive &&
                 (reconnection.IsWaiting || !authentication.IsAvailable || !connected);
             bool loss = waiting || (connected && network != null && (network.LinkUp == false || network.Internet == false));
+            bool available = !denied && !loss && connected && network != null && network.LinkUp == true && network.Internet == true;
+            bool starting = currentState == AuthenticationState.Disconnected && automaticAuthentication.IsPending;
+            bool offline = denied || loss || currentState == AuthenticationState.Failed ||
+                (currentState == AuthenticationState.Disconnected && !starting);
+            // The plain seal means authentication or the Windows network check is pending.
+            SetTrayIcon(available ? "TrayOnline.ico" : offline ? "TrayOffline.ico" : "AppIcon.ico");
             string label = denied ? "认证被拒绝" : waiting ? "等待重连" :
-                connected ? "已认证 · " + ClientTools.NetworkLabel(network) : DiagnosticLog.Stage(currentState);
+                connected ? "已认证 · " + (network == null ? "正在检查联网状态" : ClientTools.NetworkLabel(network)) :
+                starting ? "等待自动认证" : DiagnosticLog.Stage(currentState);
             if (label != trayState) {
                 string previous = trayState; trayState = label;
                 tray.Text = "MentoHUST4JNU · " + label;
-                Drawing.Color color = denied || currentState == AuthenticationState.Failed && !waiting ?
-                    Drawing.Color.Crimson : loss ? Drawing.Color.Orange : connected && network != null &&
-                    network.Internet == true ? Drawing.Color.MediumSeaGreen : Drawing.Color.SteelBlue;
-                var old = statusIcon;
-                statusIcon = Badge(trayIcon, color); tray.Icon = statusIcon;
-                if (old != null) old.Dispose();
-                if (denied && committed.NotifyChanges && previous != null)
+                if (!showing && denied && committed.NotifyChanges && previous != null)
                     tray.ShowBalloonTip(4000, "已暂停自动重试", "请打开报错反馈查看原因。", Forms.ToolTipIcon.Warning);
             }
             if (!committed.NotifyChanges || denied || activeRequest == null) { outage.Reset(); return; }
-            var notice = outage.Observe(trayClock.Elapsed, loss, !loss && connected && network != null && network.Internet == true);
+            var notice = outage.Observe(trayClock.Elapsed, loss, available);
             if (notice == TrayNotice.Recovered)
                 tray.ShowBalloonTip(3000, "网络已恢复", "校园网已认证，互联网可用。", Forms.ToolTipIcon.Info);
             else if (notice == TrayNotice.Offline)
