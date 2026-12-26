@@ -187,6 +187,8 @@ namespace MentoHUST.Desktop
             Require(!log.Technical().Contains("IOException") && log.ErrorId == null, "Technical data survived clear");
             using (var payload = new MemoryStream(Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.2.3\"}")))
                 Require(ClientTools.ReadVersion(payload) == new Version(1,2,3), "Update version parse failed");
+            using (var payload = new MemoryStream(Encoding.UTF8.GetBytes("{\"tag_name\":\"v1.1\"}")))
+                Require(ClientTools.ReadVersion(payload) == new Version(1,1), "Two-part release tag parse failed");
         }
 
         private void CloseReport()

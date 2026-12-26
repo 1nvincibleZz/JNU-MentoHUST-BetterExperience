@@ -14,6 +14,8 @@ namespace MentoHUST.Desktop
 {
     internal static class ClientTools
     {
+        internal static readonly string CurrentVersion =
+            Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;
         internal const string Releases = "https://github.com/1nvincibleZz/JNU-MentoHUST-BetterExperience/releases";
         private const string Endpoint = "https://api.github.com/repos/1nvincibleZz/JNU-MentoHUST-BetterExperience/releases/latest";
         [DataContract]
@@ -34,7 +36,7 @@ namespace MentoHUST.Desktop
             // This legacy Framework executable otherwise negotiates TLS 1.0 by default.
             using (var handler = new HttpClientHandler { SslProtocols = System.Security.Authentication.SslProtocols.Tls12 })
             using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 512000 }) {
-                client.DefaultRequestHeaders.UserAgent.ParseAdd("MentoHUST4JNU/1.0");
+                client.DefaultRequestHeaders.UserAgent.ParseAdd("MentoHUST4JNU/" + CurrentVersion);
                 using (var data = new MemoryStream(await client.GetByteArrayAsync(Endpoint)))
                     return ReadVersion(data);
             }
@@ -110,7 +112,7 @@ namespace MentoHUST.Desktop
             var button = Get<Button>("CheckUpdates");
             button.IsEnabled = false; button.Content = "正在检查…";
             try {
-                var current = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;
+                var current = ClientTools.CurrentVersion;
                 string message;
                 try {
                     Version latest = await ClientTools.LatestAsync();
