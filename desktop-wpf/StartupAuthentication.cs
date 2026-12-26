@@ -12,6 +12,7 @@ namespace MentoHUST.Desktop
         private readonly int timeoutMilliseconds, pollMilliseconds;
         private int claimed;
         public bool IsPending { get; private set; }
+        public bool ReadinessTimedOut { get; private set; }
 
         public StartupAuthentication(int timeoutMilliseconds = 60000, int pollMilliseconds = 1000)
         {
@@ -42,12 +43,15 @@ namespace MentoHUST.Desktop
                     if (await Task.WhenAny(probe, deadline) != probe) {
                         ObserveFailure(probe);
                         cancellation.Token.ThrowIfCancellationRequested();
+                        ReadinessTimedOut = true;
                         throw new TimeoutException("等待网卡就绪超时，请检查网线与抓包驱动，或手动开始认证。");
                     }
                     bool available = await probe;
                     cancellation.Token.ThrowIfCancellationRequested();
-                    if (timer.ElapsedMilliseconds >= timeoutMilliseconds)
+                    if (timer.ElapsedMilliseconds >= timeoutMilliseconds) {
+                        ReadinessTimedOut = true;
                         throw new TimeoutException("等待网卡就绪超时，请检查网线与抓包驱动，或手动开始认证。");
+                    }
                     if (available) {
                         log("后台与所选网卡已就绪，正在自动开始认证");
                         await start(cancellation.Token);

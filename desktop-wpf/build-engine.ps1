@@ -7,13 +7,16 @@ $source = Join-Path $legacy 'Source'
 $output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $root 'bin\EngineTrial' }
 $generated = Join-Path $root 'obj\Engine'
 New-Item -ItemType Directory -Path $output,$generated -Force | Out-Null
-# Only includes change in a generated compilation unit. Protocol functions stay byte-for-byte.
+# The generated host observes only the received EAP code after the existing server filter.
 $byteEncoding = [Text.Encoding]::GetEncoding(28591)
 $process = $byteEncoding.GetString([IO.File]::ReadAllBytes((Join-Path $source 'Process.cpp')))
 foreach ($header in @('MentoHUST.h','MentoHUSTDlg.h')) {
   if (-not $process.Contains("#include `"$header`"")) { throw "Missing expected include $header" }
   $process = $process.Replace("#include `"$header`"", '#include "EngineHost.h"')
 }
+$anchor = 'proc->m_pcapBuf = buf;'
+if ([regex]::Matches($process, [regex]::Escape($anchor)).Count -ne 1) { throw 'EAP observation point changed' }
+$process = $process.Replace($anchor, "$anchor ObserveIncomingCode(buf, h->caplen);")
 [IO.File]::WriteAllBytes((Join-Path $generated 'Process.bridge.cpp'), $byteEncoding.GetBytes($process))
 $original = [IO.File]::ReadAllText((Join-Path $source 'MentoHUST.cpp'))
 $keys = [regex]::Matches($original, '(?m)^static const (?:unsigned char base64Tab|char xorRuijie)\[\].*$') | ForEach-Object Value
@@ -28,7 +31,9 @@ while ($depth -gt 0 -and $position -lt $original.Length) {
 }
 $decoder = @('#include "stdafx.h"') + $keys + $original.Substring($method.Index, $position-$method.Index)
 [IO.File]::WriteAllText((Join-Path $generated 'LegacyDecoder.cpp'), ($decoder -join "`r`n"), [Text.UTF8Encoding]::new($true))
-$tables = [regex]::Matches([IO.File]::ReadAllText((Join-Path $legacy 'MentoHUST.rc')), '(?ms)^STRINGTABLE[^\r\n]*\r?\nBEGIN\r?\n.*?^END') | ForEach-Object Value
+$strings = [IO.File]::ReadAllText((Join-Path $legacy 'MentoHUST.rc'), [Text.Encoding]::GetEncoding(936))
+if (-not $strings.Contains('系统提示') -or -not $strings.Contains('认证失败')) { throw 'Invalid Chinese resource encoding' }
+$tables = [regex]::Matches($strings, '(?ms)^STRINGTABLE[^\r\n]*\r?\nBEGIN\r?\n.*?^END') | ForEach-Object Value
 if ($tables.Count -lt 3) { throw 'Original string resources missing' }
 $resource = '#include "resource.h"' + "`r`nLANGUAGE 4, 2`r`n" + ($tables -join "`r`n")
 [IO.File]::WriteAllText((Join-Path $generated 'EngineStrings.rc'), $resource, [Text.UTF8Encoding]::new($true))

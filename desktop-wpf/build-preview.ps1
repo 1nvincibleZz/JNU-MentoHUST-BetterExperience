@@ -12,15 +12,18 @@ $arguments = @('/nologo', '/target:winexe', '/platform:anycpu', '/codepage:65001
   "/win32icon:$root\Assets\AppIcon.ico",
   "/reference:$wpf\PresentationFramework.dll", "/reference:$wpf\PresentationCore.dll",
   "/reference:$wpf\WindowsBase.dll", "/reference:$framework\System.Xaml.dll",
-  '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
+  '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Net.Http.dll', '/reference:System.Runtime.Serialization.dll',
+  "$root\ClientTools.cs", "$root\ConnectionStatus.cs",
   "/resource:$root\MainWindow.xaml,MentoHUST.Desktop.MainWindow.xaml",
   "/resource:$root\Theme.xaml,MentoHUST.Desktop.Theme.xaml",
   "/resource:$root\..\VS2012\MentoHUST\res\jnu_emblem_official.png,MentoHUST.Desktop.Emblem.png",
   "/resource:$root\Assets\HeaderHD.png,MentoHUST.Desktop.HeaderHD.png",
   "/resource:$root\Assets\AppIcon.ico,MentoHUST.Desktop.AppIcon.ico",
+  "/resource:$root\Assets\TrayOnline.ico,MentoHUST.Desktop.TrayOnline.ico",
+  "/resource:$root\Assets\TrayOffline.ico,MentoHUST.Desktop.TrayOffline.ico",
   "/resource:$root\StartHotspot.ps1,MentoHUST.Desktop.StartHotspot.ps1",
     "$root\Program.cs", "$root\AssemblyInfo.cs", "$root\EmbeddedEngine.cs", "$root\SessionDraft.cs", "$root\EngineContract.cs", "$root\StartupAuthentication.cs",
-  "$root\AutomaticReconnection.cs", "$root\WindowsNetworkStatus.cs",
+  "$root\AutomaticReconnection.cs", "$root\WindowsNetworkStatus.cs", "$root\DiagnosticLog.cs", "$root\Feedback.cs",
   "$root\LegacyCodec.cs", "$root\LegacyConfigurationStore.cs", "$root\AdapterCatalog.cs", "$root\ProcessEngineClient.cs", "$root\HotspotAfterAuthentication.cs", "$root\StartupRegistration.cs")
 if ($EngineExecutable) {
   $enginePath = (Resolve-Path -LiteralPath $EngineExecutable).Path

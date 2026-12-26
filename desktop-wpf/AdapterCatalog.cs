@@ -53,7 +53,8 @@ namespace MentoHUST.Desktop
                         string id = Marshal.PtrToStringAnsi(item.Name), name = item.Description == IntPtr.Zero ? id : Marshal.PtrToStringAnsi(item.Description);
                         var nic = windows.FirstOrDefault(n => id.IndexOf(n.Id.Trim('{', '}'), StringComparison.OrdinalIgnoreCase) >= 0);
                         if (nic != null) name = nic.Name + " · " + nic.Description;
-                        result.Add(new AdapterInfo { Id = id, Name = name, CaptureAvailable = true });
+                        result.Add(new AdapterInfo { Id = id, Name = name, CaptureAvailable = true,
+                            InterfaceType = nic == null ? NetworkInterfaceType.Unknown : nic.NetworkInterfaceType });
                     }
                     return result;
                 } finally { if (devices != IntPtr.Zero && free != null) free(devices); FreeLibrary(module); }
@@ -61,7 +62,8 @@ namespace MentoHUST.Desktop
             // Display OS adapters when the capture API is unavailable, but do not manufacture pcap IDs.
             foreach (var nic in windows.Where(n => n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
                 .OrderByDescending(n => n.OperationalStatus == OperationalStatus.Up))
-                result.Add(new AdapterInfo { Id = null, Name = nic.Name + " · " + nic.Description, CaptureAvailable = false });
+                result.Add(new AdapterInfo { Id = null, Name = nic.Name + " · " + nic.Description, CaptureAvailable = false,
+                    InterfaceType = nic.NetworkInterfaceType });
             return result;
         }
     }

@@ -19,6 +19,8 @@ namespace MentoHUST.Desktop
         public string Message { get; set; }
         public DateTime Timestamp { get; set; }
         public long Sequence { get; set; }
+        public int? ReceivedCode { get; set; }
+        public Exception Fault { get; set; }
     }
 
     public interface IAuthenticationClient

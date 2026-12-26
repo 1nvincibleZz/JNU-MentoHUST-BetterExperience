@@ -17,6 +17,8 @@
     <EmbeddedResource Include="Theme.xaml" LogicalName="MentoHUST.Desktop.Theme.xaml" />
     <EmbeddedResource Include="Assets/HeaderHD.png" LogicalName="MentoHUST.Desktop.HeaderHD.png" />
     <EmbeddedResource Include="Assets/AppIcon.ico" LogicalName="MentoHUST.Desktop.AppIcon.ico" />
+    <EmbeddedResource Include="Assets/TrayOnline.ico" LogicalName="MentoHUST.Desktop.TrayOnline.ico" />
+    <EmbeddedResource Include="Assets/TrayOffline.ico" LogicalName="MentoHUST.Desktop.TrayOffline.ico" />
     <EmbeddedResource Include="StartHotspot.ps1" LogicalName="MentoHUST.Desktop.StartHotspot.ps1" />
     <EmbeddedResource Include="../VS2012/MentoHUST/res/jnu_emblem_official.png" LogicalName="MentoHUST.Desktop.Emblem.png" />
   </ItemGroup>

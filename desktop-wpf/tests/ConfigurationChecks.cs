@@ -60,9 +60,10 @@ namespace MentoHUST.Desktop
                     loaded.Timeout == 12 && loaded.EchoTime == 999 && loaded.Reconnect == 45 && loaded.UsePackage, "CertFlag mapping mismatch");
                 Require(loaded.DefaultAccount == "Account1" && loaded.PackagePath == "C:\\原数据\\payload.bin", "Default and path import mismatch");
                 Require(!loaded.AutoReconnect && loaded.ReconnectDelaySeconds == 30, "Old INI must default reconnect off with 30-second wait");
-                var changed = loaded.Clone(); changed.Timeout = 8; changed.AutoReconnect = true; changed.ReconnectDelaySeconds = 45;
+                Require(!loaded.NotifyChanges && !loaded.RetryStartup, "New automation preferences must be opt-in");
+                var changed = loaded.Clone(); changed.NotifyChanges = changed.RetryStartup = true; changed.Timeout = 8; changed.AutoReconnect = true; changed.ReconnectDelaySeconds = 45;
                 var saved = store.Save(changed);
-                Require(saved.AutoReconnect && saved.ReconnectDelaySeconds == 45 &&
+                Require(saved.NotifyChanges && saved.RetryStartup && saved.AutoReconnect && saved.ReconnectDelaySeconds == 45 &&
                     Native(target, "WpfOptions", "AutoReconnect") == "1" && Native(target, "WpfOptions", "ReconnectDelaySeconds") == "45",
                     "Reconnect options must save independently of legacy flags");
                 Require(Native(target, "Parameters", "CertFlag") == "101011089990451", "Native reader sees wrong flags");

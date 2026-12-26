@@ -23,9 +23,14 @@ namespace MentoHUST.Desktop
                 Directory.CreateDirectory(directory);
                 string destination = Path.Combine(directory, "MentoHUST.Engine.exe");
                 if (Matches(destination, hash)) return destination;
-                string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
+                // Keep the temporary name shorter than the target, even in deep cache paths.
+                string temporary = Path.Combine(directory, Path.GetRandomFileName() + ".tmp");
+                bool created = false;
                 try {
-                    File.WriteAllBytes(temporary, bytes);
+                    using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                        created = true;
+                        output.Write(bytes, 0, bytes.Length);
+                    }
                     if (Matches(destination, hash)) return destination;
                     if (File.Exists(destination)) {
                         // Replacement is atomic; a partially written engine is never launched.
@@ -37,7 +42,7 @@ namespace MentoHUST.Desktop
                     }
                     if (!Matches(destination, hash)) throw new IOException("认证后台准备失败，请重新打开程序。");
                     return destination;
-                } finally { if (File.Exists(temporary)) File.Delete(temporary); }
+                } finally { if (created && File.Exists(temporary)) File.Delete(temporary); }
             }
         }
 
