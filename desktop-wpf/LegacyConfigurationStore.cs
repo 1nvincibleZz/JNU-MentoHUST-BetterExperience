@@ -112,6 +112,8 @@ namespace MentoHUST.Desktop
                 DefaultAccount = ini.Get("Parameters", "DefaultAccount", ""), DefaultAdapter = ini.Get("Parameters", "DefaultAdapter", ""),
                 HotspotAfterSuccess = ini.Get("WpfOptions", "HotspotAfterSuccess", "0") == "1",
                 AutoReconnect = ini.Get("WpfOptions", "AutoReconnect", "0") == "1",
+                RetryStartup = ini.Get("WpfOptions", "RetryStartup", "0") == "1",
+                NotifyChanges = ini.Get("WpfOptions", "NotifyChanges", "0") == "1",
                 ReconnectDelaySeconds = Math.Max(5, Math.Min(300, Number(ini.Get("WpfOptions", "ReconnectDelaySeconds", "30"), 30)))
             };
             int count = Number(ini.Get("Parameters", "AccountCount", "0"), 0);
@@ -162,6 +164,8 @@ namespace MentoHUST.Desktop
             edited.Set("Parameters", "PackagePath", draft.PackagePath ?? "");
             edited.Set("WpfOptions", "HotspotAfterSuccess", draft.HotspotAfterSuccess ? "1" : "0");
             edited.Set("WpfOptions", "AutoReconnect", draft.AutoReconnect ? "1" : "0");
+            edited.Set("WpfOptions", "RetryStartup", draft.RetryStartup ? "1" : "0");
+            edited.Set("WpfOptions", "NotifyChanges", draft.NotifyChanges ? "1" : "0");
             edited.Set("WpfOptions", "ReconnectDelaySeconds", draft.ReconnectDelaySeconds.ToString());
             var accountData = draft.Accounts.Select(a => document.SectionLines(a.SourceSection ?? "")).ToList();
             int oldCount = Number(document.Get("Parameters", "AccountCount", "0"), 0);

@@ -34,21 +34,21 @@ public static class AutomaticAuthenticationChecks
         var entered = new TaskCompletionSource<bool>();
         Task pending = cancelled.RunOnceAsync(true, async token => { entered.TrySetResult(true); await Task.Delay(1000, token); return true; }, start, messages.Add);
         await entered.Task; cancelled.Cancel(); await pending;
-        Require(starts == 1 && !cancelled.IsPending, "Cancel while probing must prevent start");
+        Require(starts == 1 && !cancelled.IsPending && !cancelled.ReadinessTimedOut, "Cancel while probing must prevent start");
 
         var timeout = new StartupAuthentication(30, 5);
         await timeout.RunOnceAsync(true, token => Task.FromResult(false), start, messages.Add);
-        Require(starts == 1 && messages.Exists(m => m.Contains("超时")), "Unavailable link must time out without start");
+        Require(starts == 1 && timeout.ReadinessTimedOut && messages.Exists(m => m.Contains("超时")), "Unavailable link must time out without start");
         var blocked = new StartupAuthentication(30, 5);
         await blocked.RunOnceAsync(true, async token => { await Task.Delay(1000, token); return true; }, start, messages.Add);
-        Require(starts == 1 && !blocked.IsPending, "A blocked probe must be bounded and cancelled");
+        Require(starts == 1 && !blocked.IsPending && blocked.ReadinessTimedOut, "A blocked probe must be bounded and cancelled");
 
         var invalid = new StartupAuthentication(100, 1);
         await invalid.RunOnceAsync(true, token => { throw new InvalidOperationException("missing saved account"); }, start, messages.Add);
-        Require(starts == 1 && messages.Exists(m => m.Contains("missing saved account")), "Invalid config must log and never start");
+        Require(starts == 1 && !invalid.ReadinessTimedOut && messages.Exists(m => m.Contains("missing saved account")), "Invalid config must log and never start");
         var failed = new StartupAuthentication(100, 1);
         await failed.RunOnceAsync(true, ready, token => { starts++; throw new InvalidOperationException("mock engine refused start"); }, messages.Add);
         await failed.RunOnceAsync(true, ready, start, messages.Add);
-        Require(starts == 2 && messages.Exists(m => m.Contains("mock engine refused start")), "A refused start must never be retried automatically");
+        Require(starts == 2 && !failed.ReadinessTimedOut && messages.Exists(m => m.Contains("mock engine refused start")), "A refused start must never be retried automatically");
     }
 }

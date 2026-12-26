@@ -114,7 +114,7 @@ namespace MentoHUST.Desktop
         private SessionDraft draft;
         private LegacyConfigurationStore configuration;
         private readonly IStartupRegistration startup;
-        private bool startupAvailable;
+        private bool startupAvailable, startupChanged;
         private StartupAuthentication automaticAuthentication = new StartupAuthentication();
         private Func<string, CancellationToken, Task<AdapterInfo>> automaticAdapterProbe =
             (id, cancellation) => Task.Run(() => AdapterCatalog.FindReady(id), cancellation);
@@ -133,8 +133,8 @@ namespace MentoHUST.Desktop
 
         private T Get<T>(string name) where T : FrameworkElement { return (T)window.FindName(name); }
         private void Click(string name, RoutedEventHandler action) { Get<Button>(name).Click += action; }
-        private void Log(string text, AuthenticationState? state = null) {
-            if (diagnostics.Record(text, state)) {
+        private void Log(string text, AuthenticationState? state = null, AuthenticationEvent ev = null) {
+            if (diagnostics.Record(text, state, ev)) {
                 Get<System.Windows.Shapes.Ellipse>("ErrorDot").Visibility = Visibility.Visible;
                 if (ReportVisible) Get<TextBlock>("ReportStatus").Text = "有新的报错，点击「刷新日志」查看。";
             }
@@ -160,7 +160,7 @@ namespace MentoHUST.Desktop
                 emblem.Clip = new EllipseGeometry(new Rect(0, 0, emblem.Width, emblem.Height));
             }
             using (var stream = Program.Resource("AppIcon.ico")) {
-                var icon = BitmapFrame.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                var icon = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames.OrderByDescending(f => f.PixelWidth).First();
                 icon.Freeze(); window.Icon = icon;
             }
             using (var stream = Program.Resource("HeaderHD.png")) {
@@ -180,6 +180,7 @@ namespace MentoHUST.Desktop
                 DwmSetWindowAttribute(handle, 35, ref caption, sizeof(int));
                 DwmSetWindowAttribute(handle, 36, ref ink, sizeof(int));
             };
+            BindConnectionStatus();
             BindHome();
             BindAdapters();
             UpdateConfigurationMode();
@@ -193,9 +194,7 @@ namespace MentoHUST.Desktop
                 if (automaticAtLaunch && AnotherFrontendIsRunning()) {
                     automaticAtLaunch = false; Log("检测到另一个客户端正在运行，本次不自动认证");
                 }
-                await automaticAuthentication.RunOnceAsync(automaticAtLaunch,
-                    cancellation => ProbeAutomaticReadinessAsync(initialization, cancellation),
-                    cancellation => ToggleAuthenticationAsync(true), message => { if (!closing) Log(message); });
+                await StartAutomaticallyAsync(automaticAtLaunch, initialization);
                 await initialization;
                 if (!closing) UpdateAuthenticationControls();
             };
@@ -284,33 +283,67 @@ namespace MentoHUST.Desktop
                 nativeClient = new ProcessEngineClient(executable, configuration.FilePath, false, AppDomain.CurrentDomain.BaseDirectory);
                 authentication = nativeClient;
                 var observedClient = nativeClient;
+                nativeClient.ProtocolObserved += delegate(object sender, AuthenticationEvent update) {
+                    window.Dispatcher.BeginInvoke(new Action(delegate {
+                        if (!closing && ReferenceEquals(authentication, observedClient)) diagnostics.Protocol(update);
+                    }));
+                };
                 nativeClient.StateChanged += delegate(object sender, AuthenticationEvent update) {
                     window.Dispatcher.BeginInvoke(new Action(async delegate {
                         if (closing || !ReferenceEquals(authentication, observedClient)) return;
-                        currentState = update.State;
-                        if (update.State != AuthenticationState.Connected) automaticMinimizeVersion++;
-                        if (!authentication.IsAvailable || update.State == AuthenticationState.Disconnected) authenticationRunning = false;
-                        if (!string.IsNullOrEmpty(update.Message)) Log(update.Message, update.State);
-                        UpdateAuthenticationControls();
-                        Task minimize = Task.FromResult(0);
-                        if (update.State == AuthenticationState.Connected && !handledSuccess) {
-                            handledSuccess = true; if (committed.AutoMinimize) minimize = MinimizeAfterSuccessAsync();
-                            if (committed.HotspotAfterSuccess) Log("正在准备移动热点：等待认证网卡联网后，结束 8021x.exe 一次并开启热点");
-                        }
-                        if (update.State == AuthenticationState.Connected) BeginReconnectionMonitoring();
-                        try {
-                            string result = await hotspot.HandleStateAsync(update.State);
-                            if (!closing && !string.IsNullOrEmpty(result)) Log(result);
-                        } catch (OperationCanceledException) { if (!closing) Log("认证后热点操作已取消；已开启的热点可在 Windows 设置中关闭"); }
-                        catch (Exception error) { if (!closing) Log("认证后热点操作失败：" + error.Message); }
-                        await minimize;
+                        await ReceiveStateAsync(update);
                     }));
                 };
                 Get<TextBlock>("EngineStatus").Text = "正在连接后台";
                 await nativeClient.ConnectAsync(CancellationToken.None);
                 if (!closing) Log(authentication.IsAvailable ? (committed.AutoAuthenticate ? "认证后台已准备就绪" : "已准备就绪，点击开始认证连接校园网") : "抓包驱动不可用，无法开始认证");
-            } catch (Exception error) { if (!closing) Log("后台不可用：" + error.Message); }
+            } catch (Exception error) { if (!closing) { diagnostics.Fault(error); Log("后台不可用：" + error.Message); } }
             if (!closing) UpdateAuthenticationControls();
+        }
+
+        private async Task ReceiveStateAsync(AuthenticationEvent update)
+        {
+            // A queued retry or STOP response must not overwrite a refusal or resurrect a cancelled session.
+            if (activeRequest == null && (denied || cancellingReconnection ||
+                (update.State != AuthenticationState.Failed && update.State != AuthenticationState.Disconnected))) return;
+            if (update.State == AuthenticationState.Connected && currentState != AuthenticationState.Connected) {
+                network = null; sinceRead.Reset();
+            }
+            currentState = update.State;
+            if (update.State != AuthenticationState.Connected) automaticMinimizeVersion++;
+            if (!authentication.IsAvailable || update.State == AuthenticationState.Disconnected) authenticationRunning = false;
+            else if (update.State == AuthenticationState.Connected) authenticationRunning = true;
+            Log(update.Message ?? "", update.State, update);
+            if (activeRequest != null && (update.State == AuthenticationState.Failed ||
+                (update.Message ?? "").StartsWith("$$ 系统提示", StringComparison.Ordinal))) {
+                if (update.State != AuthenticationState.Connected && diagnostics.IsDenied && DiagnosticLog.IsDenialMessage(update.Message)) {
+                    await PauseDeniedAsync();
+                    return;
+                }
+                if (update.State == AuthenticationState.Failed && retryInitial && !handledSuccess) BeginReconnectionMonitoring(true);
+            }
+            if (update.State == AuthenticationState.Connected && initialMonitor) {
+                initialMonitor = false;
+                if (!committed.AutoReconnect && reconnection != null) {
+                    var finished = reconnection;
+                    reconnection = null;
+                    await finished.FinishAfterRetryAsync();
+                    if (closing || activeRequest == null || currentState != AuthenticationState.Connected) return;
+                }
+            }
+            UpdateAuthenticationControls();
+            Task minimize = Task.FromResult(0);
+            if (update.State == AuthenticationState.Connected && !handledSuccess) {
+                handledSuccess = true; if (committed.AutoMinimize) minimize = MinimizeAfterSuccessAsync();
+                if (committed.HotspotAfterSuccess) Log("正在准备移动热点：等待认证网卡联网后，结束 8021x.exe 一次并开启热点");
+            }
+            if (update.State == AuthenticationState.Connected) BeginReconnectionMonitoring();
+            try {
+                string result = await hotspot.HandleStateAsync(update.State);
+                if (!closing && !string.IsNullOrEmpty(result)) Log(result);
+            } catch (OperationCanceledException) { if (!closing) Log("认证后热点操作已取消；已开启的热点可在 Windows 设置中关闭"); }
+            catch (Exception error) { if (!closing) Log("认证后热点操作失败：" + error.Message); }
+            await minimize;
         }
 
         private void UpdateAuthenticationControls()
@@ -328,6 +361,12 @@ namespace MentoHUST.Desktop
             Get<TextBlock>("EngineStatus").Text = nativeClient == null ? (enableEngine ? "认证服务不可用" : "界面预览") : !authentication.IsAvailable ? "认证服务不可用" :
                 currentState == AuthenticationState.Connected ? "校园网已连接" : authenticationRunning ? "认证进行中" : "点击开始认证";
             Get<TextBlock>("StateText").Text = DiagnosticLog.Stage(currentState);
+            if (enableEngine && !locked && authentication.IsAvailable && currentState == AuthenticationState.Disconnected) {
+                if (automaticAuthentication.IsPending) Get<TextBlock>("EngineStatus").Text = "正在等待保存的网卡就绪";
+                else if (account == null || !account.PasswordReadable || string.IsNullOrEmpty(account.SourceSection))
+                    Get<TextBlock>("EngineStatus").Text = "请在设置中保存账号和密码";
+                else if (adapter == null || !adapter.CaptureAvailable) Get<TextBlock>("EngineStatus").Text = "请检查网卡或抓包驱动";
+            }
             if (currentState == AuthenticationState.Failed) Get<TextBlock>("EngineStatus").Text = "请查看「报错反馈」";
             if (waiting) {
                 Get<TextBlock>("EngineStatus").Text = "等待网络恢复后自动重连";
@@ -339,6 +378,7 @@ namespace MentoHUST.Desktop
             Get<Border>("StateBadge").Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(waiting ? "#E7F2FF" : currentState == AuthenticationState.Connected ? "#E1F5EB" : currentState == AuthenticationState.Disconnected || currentState == AuthenticationState.Failed ? "#FFE7EC" : "#E7F2FF"));
             Get<TextBlock>("ConfigurationStatus").Text = nativeClient == null ? (configuration == null ? "界面预览 · 更改仅保留在本窗口" : "设置保存至 WPF 独立配置副本 · 离线界面检查") :
                 automaticAuthentication.IsPending ? "正在等待网卡就绪后自动认证" : "WPF 独立配置 · 认证后台已接入";
+            DisplayConnection();
         }
 
         private void CancelAutomaticSelection()
@@ -363,6 +403,21 @@ namespace MentoHUST.Desktop
             return found;
         }
 
+        private async Task StartAutomaticallyAsync(bool enabled, Task initialization)
+        {
+            var start = automaticAuthentication;
+            await start.RunOnceAsync(enabled,
+                token => ProbeAutomaticReadinessAsync(initialization, token),
+                token => ToggleAuthenticationAsync(true),
+                message => { if (!closing) Log(message); });
+            if (!enabled || !start.ReadinessTimedOut || !committed.RetryStartup || closing ||
+                !authentication.IsAvailable || settingsVisible || authenticationBusy || activeRequest != null) return;
+            activeRequest = new AuthenticationRequest { AccountKey = committed.DefaultAccount, AdapterKey = committed.DefaultAdapter };
+            handledSuccess = false; network = null;
+            currentState = AuthenticationState.Failed;
+            BeginReconnectionMonitoring(true);
+        }
+
         private async Task<bool> ProbeAutomaticReadinessAsync(Task initialization, CancellationToken cancellation)
         {
             var account = committed.Accounts.FirstOrDefault(a => a.SourceSection == committed.DefaultAccount);
@@ -379,8 +434,13 @@ namespace MentoHUST.Desktop
             }
             var adapter = await automaticAdapterProbe(committed.DefaultAdapter, cancellation);
             cancellation.ThrowIfCancellationRequested();
+            return SelectSavedAdapter(adapter, committed.DefaultAdapter, account);
+        }
+
+        private bool SelectSavedAdapter(AdapterInfo adapter, string adapterKey, AccountDraft account)
+        {
             if (adapter == null || !adapter.CaptureAvailable ||
-                !string.Equals(adapter.Id, committed.DefaultAdapter, StringComparison.OrdinalIgnoreCase)) return false;
+                !string.Equals(adapter.Id, adapterKey, StringComparison.OrdinalIgnoreCase)) return false;
             syncing = true;
             try {
                 var choice = Get<ComboBox>("AdapterChoice");
@@ -403,6 +463,8 @@ namespace MentoHUST.Desktop
             if (authenticationBusy || closing || !authentication.IsAvailable) return;
             automaticMinimizeVersion++;
             bool stopping = authenticationRunning;
+            denied = false;
+            retryInitial = automaticStart && committed.RetryStartup;
             authenticationBusy = true; UpdateAuthenticationControls();
             try {
                 if (stopping) {
@@ -419,36 +481,67 @@ namespace MentoHUST.Desktop
                     committed = configuration.Save(selected);
                     syncing = true; try { BindHome(); } finally { syncing = false; }
                     authenticationRunning = true; handledSuccess = false;
+                    network = null; sinceRead.Reset();
                     hotspot.BeginSession(committed.HotspotAfterSuccess, adapter.Id);
                     activeRequest = new AuthenticationRequest { AccountKey = committed.DefaultAccount, AdapterKey = adapter.Id };
                     diagnostics.Begin(committed, adapter, automaticStart, false);
                     await authentication.StartAsync(activeRequest, CancellationToken.None);
                 }
-            } catch (Exception error) { activeRequest = null; hotspot.Cancel(); authenticationRunning = false; currentState = AuthenticationState.Failed; Log(error.Message, AuthenticationState.Failed); }
+            } catch (Exception error) {
+                diagnostics.Fault(error);
+                bool canWait = retryInitial && !stopping && activeRequest != null && !denied &&
+                    (error is TimeoutException || error.Message == "Selected capture device is unavailable");
+                if (!canWait) activeRequest = null;
+                hotspot.Cancel(); authenticationRunning = false; currentState = AuthenticationState.Failed;
+                Log(error.Message, AuthenticationState.Failed);
+                if (canWait) BeginReconnectionMonitoring(true);
+            }
             finally { authenticationBusy = false; UpdateAuthenticationControls(); }
         }
 
-        private void BeginReconnectionMonitoring()
+        private void BeginReconnectionMonitoring(bool initial = false)
         {
-            if (!committed.AutoReconnect || currentState != AuthenticationState.Connected || activeRequest == null || closing || cancellingReconnection || reconnection != null) return;
+            if ((!initial && (!committed.AutoReconnect || currentState != AuthenticationState.Connected)) ||
+                activeRequest == null || closing || cancellingReconnection || reconnection != null || denied) return;
+            initialMonitor = initial;
             var request = new AuthenticationRequest { AccountKey = activeRequest.AccountKey, AdapterKey = activeRequest.AdapterKey };
             reconnection = reconnectionFactory(committed.ReconnectDelaySeconds);
-            reconnection.Start(token => reconnectionProbe(request.AdapterKey, token),
+            reconnection.Start(async token => {
+                var reading = await reconnectionProbe(request.AdapterKey, token);
+                token.ThrowIfCancellationRequested();
+                if (initialMonitor && reading.LinkUp == true) {
+                    var selected = Get<ComboBox>("AdapterChoice").SelectedItem as AdapterInfo;
+                    if (selected == null || !selected.CaptureAvailable ||
+                        !string.Equals(selected.Id, request.AdapterKey, StringComparison.OrdinalIgnoreCase)) {
+                        var adapter = await automaticAdapterProbe(request.AdapterKey, token);
+                        token.ThrowIfCancellationRequested();
+                        var account = committed.Accounts.FirstOrDefault(a => a.SourceSection == request.AccountKey);
+                        if (account == null || !SelectSavedAdapter(adapter, request.AdapterKey, account))
+                            return new NetworkObservation();
+                    }
+                }
+                ObserveNetwork(reading);
+                return reading;
+            },
                 () => currentState, () => authentication.IsAvailable,
                 token => RetryAuthenticationAsync(request, token),
                 message => { if (!closing) Log(message); },
-                () => { if (!closing) UpdateAuthenticationControls(); });
-            Log("自动重连已启用：网络中断后等待 " + committed.ReconnectDelaySeconds + " 秒再尝试");
+                () => { if (!closing) UpdateAuthenticationControls(); }, initial && !authenticationRunning);
+            Log(initial ? "自动认证暂未成功，等待网卡就绪后重试" : "自动重连已启用：网络中断后等待 " + committed.ReconnectDelaySeconds + " 秒再尝试");
+            UpdateAuthenticationControls();
         }
 
         private async Task<NetworkObservation> ProbeReconnectionNetworkAsync(string adapterId, CancellationToken token)
         {
             // At most one read-only COM probe exists, even if Windows takes unusually long.
-            if (networkProbe == null || networkProbe.IsCompleted)
+            if (networkProbe == null || networkProbe.IsCompleted || probeAdapter != adapterId) {
+                probeAdapter = adapterId;
                 networkProbe = Task.Run(() => WindowsNetworkStatus.Read(adapterId));
-            Task completed = await Task.WhenAny(networkProbe, Task.Delay(5000, token));
+            }
+            var pendingRead = networkProbe;
+            Task completed = await Task.WhenAny(pendingRead, Task.Delay(5000, token));
             token.ThrowIfCancellationRequested();
-            return completed == networkProbe ? await networkProbe : new NetworkObservation();
+            return completed == pendingRead ? await pendingRead : new NetworkObservation();
         }
 
         private async Task RetryAuthenticationAsync(AuthenticationRequest request, CancellationToken token)
@@ -458,7 +551,8 @@ namespace MentoHUST.Desktop
             authenticationBusy = true; UpdateAuthenticationControls();
             try {
                 // Reconnect the current session, retaining its once-only hotspot/minimize handling.
-                if (authentication.IsAvailable) await authentication.StopAsync(token);
+                if (authentication.IsAvailable && (!initialMonitor || authenticationRunning))
+                    await authentication.StopAsync(token);
                 token.ThrowIfCancellationRequested();
                 if (!authentication.IsAvailable && nativeClient != null) {
                     var failedClient = nativeClient;
@@ -470,19 +564,26 @@ namespace MentoHUST.Desktop
                 token.ThrowIfCancellationRequested();
                 if (closing || cancellingReconnection || activeRequest == null) return;
                 currentState = AuthenticationState.Starting; authenticationRunning = true;
+                if (initialMonitor) hotspot.BeginSession(committed.HotspotAfterSuccess, request.AdapterKey);
                 diagnostics.Begin(committed, Get<ComboBox>("AdapterChoice").SelectedItem as AdapterInfo, false, true);
                 await authentication.StartAsync(request, token);
+            } catch (OperationCanceledException) { throw; }
+            catch (Exception error) {
+                diagnostics.Fault(error);
+                currentState = AuthenticationState.Failed;
+                throw;
             } finally { authenticationBusy = false; if (!closing) UpdateAuthenticationControls(); }
         }
 
-        private async Task StopReconnectionSessionAsync()
+        private async Task StopReconnectionSessionAsync(bool rejected = false)
         {
             if (cancellingReconnection || closing) return;
             cancellingReconnection = true; activeRequest = null; automaticMinimizeVersion++;
             var pending = reconnection;
-            pending.Cancel(); UpdateAuthenticationControls();
+            if (pending != null) pending.Cancel();
+            UpdateAuthenticationControls();
             try {
-                await pending.CancelAndWaitAsync();
+                if (pending != null) await pending.CancelAndWaitAsync();
                 await hotspot.CancelAndWaitAsync();
                 if (authentication.IsAvailable) await authentication.StopAsync(CancellationToken.None);
                 else if (enableEngine && nativeClient != null && !closing) {
@@ -493,11 +594,12 @@ namespace MentoHUST.Desktop
                     stoppedClient.Dispose(); engineInitialization = null;
                     await InitializeEngineAsync();
                 }
-                Log("已手动断开，自动重连已取消");
+                Log(rejected ? "认证被拒绝，已暂停重试。请查看报错反馈。" : "已手动断开，自动重连已取消");
             } catch (Exception error) { Log("断开认证：" + error.Message); }
             finally {
                 reconnection = null; authenticationRunning = authenticationBusy = cancellingReconnection = false;
-                currentState = AuthenticationState.Disconnected;
+                initialMonitor = retryInitial = false;
+                currentState = rejected ? AuthenticationState.Failed : AuthenticationState.Disconnected;
                 if (!closing) {
                     // Reload core-persisted metadata, without overwriting any saved preferences.
                     try { if (configuration != null) committed = configuration.Load(); }
@@ -579,12 +681,15 @@ namespace MentoHUST.Desktop
             syncing = true;
             Get<CheckBox>("AccountAutoRun").IsChecked = Get<CheckBox>("ParameterAutoRun").IsChecked = draft.AutoRun;
             Get<CheckBox>("AutoAuthenticate").IsChecked = draft.AutoAuthenticate;
+            Get<CheckBox>("RetryStartup").IsChecked = draft.RetryStartup;
+            Get<CheckBox>("NotifyChanges").IsChecked = draft.NotifyChanges;
             Get<CheckBox>("AutoReconnect").IsChecked = draft.AutoReconnect;
             Get<TextBox>("ReconnectDelaySeconds").Text = draft.ReconnectDelaySeconds.ToString();
             Get<CheckBox>("AutoMinimize").IsChecked = draft.AutoMinimize;
             Get<CheckBox>("HotspotAfterSuccess").IsChecked = draft.HotspotAfterSuccess;
             Get<CheckBox>("BindMac").IsChecked = draft.BindMac;
             Get<CheckBox>("UsePackage").IsChecked = draft.UsePackage;
+            startupChanged = false;
             syncing = false;
             Get<ComboBox>("Multicast").SelectedIndex = draft.Multicast;
             Get<ComboBox>("Dhcp").SelectedIndex = draft.Dhcp;
@@ -601,6 +706,7 @@ namespace MentoHUST.Desktop
         private void Slide(bool entering)
         {
             transitioning = true; settingsVisible = entering;
+            Get<StackPanel>("QuickTools").Visibility = entering ? Visibility.Collapsed : Visibility.Visible;
             Grid outgoing = Get<Grid>(entering ? "HomePage" : "SettingsPage");
             Grid incoming = Get<Grid>(entering ? "SettingsPage" : "HomePage");
             incoming.Visibility = Visibility.Visible;
@@ -707,6 +813,7 @@ namespace MentoHUST.Desktop
         private void SynchronizeAutoRun(bool fromParameter = false)
         {
             if (syncing) return;
+            startupChanged = true;
             syncing = true;
             Get<CheckBox>(fromParameter ? "AccountAutoRun" : "ParameterAutoRun").IsChecked =
                 Get<CheckBox>(fromParameter ? "ParameterAutoRun" : "AccountAutoRun").IsChecked;
@@ -722,10 +829,17 @@ namespace MentoHUST.Desktop
             if (!int.TryParse(Get<TextBox>("Timeout").Text, out timeout) || timeout < 0 || timeout > 99) { Error("认证超时范围为 0–99 秒"); return; }
             if (!int.TryParse(Get<TextBox>("EchoTime").Text, out echo) || echo < 0 || echo > 999) { Error("心跳间隔范围为 0–999 秒"); return; }
             if (!int.TryParse(Get<TextBox>("Reconnect").Text, out reconnect) || reconnect < 0 || reconnect > 999) { Error("重连间隔范围为 0–999 分"); return; }
-            if (!int.TryParse(Get<TextBox>("ReconnectDelaySeconds").Text, out reconnectDelay) || reconnectDelay < 5 || reconnectDelay > 300) { Error("自动重连等待时间范围为 5–300 秒"); return; }
+            if (!Get<TextBox>("ReconnectDelaySeconds").IsEnabled) reconnectDelay = draft.ReconnectDelaySeconds;
+            else if (!int.TryParse(Get<TextBox>("ReconnectDelaySeconds").Text, out reconnectDelay) || reconnectDelay < 5 || reconnectDelay > 300) {
+                Get<RadioButton>("ParameterTab").IsChecked = true;
+                Get<TextBox>("ReconnectDelaySeconds").BringIntoView();
+                Error("重试前等待时间范围为 5–300 秒"); return;
+            }
             draft.Timeout = timeout; draft.EchoTime = echo; draft.Reconnect = reconnect;
             draft.AutoRun = Get<CheckBox>("AccountAutoRun").IsChecked == true;
             draft.AutoAuthenticate = Get<CheckBox>("AutoAuthenticate").IsChecked == true;
+            draft.RetryStartup = Get<CheckBox>("RetryStartup").IsChecked == true;
+            draft.NotifyChanges = Get<CheckBox>("NotifyChanges").IsChecked == true;
             draft.AutoReconnect = Get<CheckBox>("AutoReconnect").IsChecked == true;
             draft.ReconnectDelaySeconds = reconnectDelay;
             draft.AutoMinimize = Get<CheckBox>("AutoMinimize").IsChecked == true;
@@ -739,7 +853,9 @@ namespace MentoHUST.Desktop
             if (selectedAccount != null) draft.DefaultAccount = selectedAccount.SourceSection;
             var selectedAdapter = Get<ComboBox>("AdapterChoice").SelectedItem as AdapterInfo;
             if (selectedAdapter != null && !string.IsNullOrEmpty(selectedAdapter.Id)) draft.DefaultAdapter = selectedAdapter.Id;
-            try { committed = StartupSettingsPersistence.Save(configuration, draft, startupAvailable ? startup : null); }
+            // A test copy and the installed program share a Run entry. Leave it alone
+            // on unrelated saves. Explicitly re-toggling lets users move the startup path.
+            try { committed = StartupSettingsPersistence.Save(configuration, draft, startupAvailable && startupChanged ? startup : null); }
             catch (Exception error) { Error("保存失败：" + error.Message); return; }
             BindHome();
             Log(configuration == null ? "更改已应用到本次界面预览" : "账号与参数已保存"); Slide(false);
@@ -782,10 +898,10 @@ namespace MentoHUST.Desktop
                 tray.ContextMenuStrip.Items.Add("显示窗口", null, delegate { RestoreFromTray(); });
                 tray.ContextMenuStrip.Items.Add("退出", null, delegate { window.Close(); });
             }
-            tray.Visible = true; window.Hide();
+            tray.Visible = true; window.Hide(); UpdateTray();
         }
 
-        private void RestoreFromTray() { automaticMinimizeVersion++; window.Show(); window.WindowState = WindowState.Normal; window.Activate(); if (tray != null) tray.Visible = false; }
+        private void RestoreFromTray() { automaticMinimizeVersion++; outage.Reset(); window.Show(); window.WindowState = WindowState.Normal; window.Activate(); if (tray != null) tray.Visible = false; }
 
         private void Capture(string directory, string name, FrameworkElement element = null)
         {
@@ -948,11 +1064,49 @@ namespace MentoHUST.Desktop
             finally { CompositionTarget.Rendering -= rendering; window.Close(); }
         }
 
+        // Illustrative data is used exclusively by the offline --ui-*-checks entry points.
+        private void CaptureConnectedHome(string directory)
+        {
+            var adapters = Get<ComboBox>("AdapterChoice");
+            var savedItems = adapters.ItemsSource;
+            var selected = adapters.SelectedItem;
+            adapters.ItemsSource = new[] { new AdapterInfo { Name = "以太网 · Intel Ethernet Controller" } };
+            adapters.SelectedIndex = 0;
+            var prior = authentication;
+            authentication = new ReconnectionCheckClient();
+            currentState = AuthenticationState.Connected;
+            authenticationRunning = true;
+            var list = Get<ListBox>("LogList");
+            var saved = list.Items.Cast<object>().ToArray();
+            list.Items.Clear();
+            foreach (string msg in new[] { "正在寻找认证服务器", "已收到身份验证请求", "认证成功" })
+                list.Items.Insert(0, new LogEntry(msg, msg == "认证成功" ? AuthenticationState.Connected : AuthenticationState.Starting));
+            UpdateAuthenticationControls();
+            ObserveNetwork(new NetworkObservation { LinkUp = true, Internet = false });
+            Require(Get<TextBlock>("StateText").Text == "已认证" && Get<TextBlock>("EngineStatus").Text == "未检测到互联网",
+                "Authentication must not imply internet availability");
+            ObserveNetwork(new NetworkObservation { LinkUp = true, Internet = true });
+            Require(Get<TextBlock>("AuthenticateLabel").Text == "断开认证" && Get<TextBlock>("Elapsed").Text.Length >= 8,
+                "Connected state must expose the disconnect action and duration");
+            Get<TextBlock>("Elapsed").Text = "01:26:08";
+            Capture(directory, "home-connected");
+            Require(Get<Border>("StatusArea").TranslatePoint(new Point(), window).Y < adapters.TranslatePoint(new Point(), window).Y &&
+                Get<Border>("StatusArea").TranslatePoint(new Point(), window).Y < Get<ComboBox>("AccountChoice").TranslatePoint(new Point(), window).Y,
+                "Status must precede account and adapter");
+            list.Items.Clear(); foreach (var item in saved) list.Items.Add(item);
+            authentication = prior; currentState = AuthenticationState.Disconnected; authenticationRunning = false;
+            network = null;
+            adapters.ItemsSource = savedItems; adapters.SelectedItem = selected;
+            UpdateAuthenticationControls();
+        }
+
         internal async Task RunChecksAsync(string directory)
         {
             Directory.CreateDirectory(directory);
             try {
-                await Task.Delay(250); Capture(directory, "home");
+                await Task.Delay(250);
+                CaptureConnectedHome(directory);
+                Capture(directory, "home");
                 Require(window.Title == (configuration == null ? "MentoHUST4JNU · 界面预览" : "MentoHUST4JNU"), "Window uses current product name");
                 Capture(directory, "header", Get<Grid>("BrandHeader"));
                 var originalLogs = Get<ListBox>("LogList").Items.Cast<object>().ToArray();
@@ -964,7 +1118,8 @@ namespace MentoHUST.Desktop
                 Require(!committed.AutoReconnect && committed.ReconnectDelaySeconds == 30, "Reconnect defaults off with 30-second wait");
                 double originalWidth = window.Width, originalHeight = window.Height;
                 window.Width = window.MinWidth; window.Height = window.MinHeight; await Task.Delay(100);
-                CheckFeedback(directory);
+                await CheckFeedbackAsync(directory);
+                window.UpdateLayout();
                 Require(Get<ListBox>("LogList").ActualHeight >= 40, "Minimum window keeps logs readable");
                 Capture(directory, "home-compact"); window.Width = originalWidth; window.Height = originalHeight; await Task.Delay(100);
                 var adapterChoice = Get<ComboBox>("AdapterChoice"); var originalAdapters = adapterChoice.ItemsSource; var originalAdapter = adapterChoice.SelectedItem;
@@ -1021,6 +1176,13 @@ namespace MentoHUST.Desktop
                 Get<CheckBox>("ParameterAutoRun").IsChecked = false;
                 Require(Get<CheckBox>("AccountAutoRun").IsChecked == false, "Synchronize parameter-to-account");
                 Get<RadioButton>("ParameterTab").IsChecked = true; Capture(directory, "parameters");
+                Require(!Get<TextBox>("ReconnectDelaySeconds").IsEnabled, "Retry delay must be disabled with both retry modes off");
+                Get<CheckBox>("AutoAuthenticate").IsChecked = true;
+                Get<CheckBox>("RetryStartup").IsChecked = true;
+                Require(Get<TextBox>("ReconnectDelaySeconds").IsEnabled, "First-login retries must have an editable delay");
+                Get<CheckBox>("AutoAuthenticate").IsChecked = false;
+                Require(!Get<TextBox>("ReconnectDelaySeconds").IsEnabled, "Inactive startup settings must not enable the delay");
+                Get<CheckBox>("RetryStartup").IsChecked = false;
                 Require(((ToolTip)Get<Button>("HotspotHelp").ToolTip).Content is TextBlock, "Hotspot help tooltip has explanatory text");
                 Get<Button>("HotspotHelp").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 await Task.Delay(100); Capture(directory, "hotspot-help", (ToolTip)Get<Button>("HotspotHelp").ToolTip);
@@ -1063,6 +1225,9 @@ namespace MentoHUST.Desktop
                 Get<CheckBox>("AutoReconnect").IsChecked = true;
                 Get<TextBox>("ReconnectDelaySeconds").Text = "45";
                 Get<CheckBox>("AccountAutoRun").IsChecked = true;
+                Get<CheckBox>("AutoAuthenticate").IsChecked = true;
+                Get<CheckBox>("RetryStartup").IsChecked = true;
+                Get<CheckBox>("NotifyChanges").IsChecked = true;
                 Get<TextBox>("Timeout").Text = "10"; ApplySettings(); await Task.Delay(250);
                 if (memoryStartup != null) Require(memoryStartup.IsEnabled && memoryStartup.ApplyCount == 1 && committed.AutoRun, "Apply must register startup once");
                 Require(committed.Accounts.Count == original + 1 && committed.Timeout == 10, "Apply memory draft");
@@ -1075,16 +1240,29 @@ namespace MentoHUST.Desktop
                     Require(reloaded.HotspotAfterSuccess, "Hotspot option survives configuration reload");
                     Require(reloaded.AutoReconnect && reloaded.ReconnectDelaySeconds == 45, "Reconnect options survive configuration reload");
                     Require(reloaded.AutoRun, "Startup option survives configuration reload");
+                    Require(reloaded.NotifyChanges && reloaded.RetryStartup, "New preferences survive reload");
                     Require(reloaded.Accounts[0].Ip == "192.0.2.17" && reloaded.Accounts.Last().Ip == "0.0.0.0", "Hidden IP values survive configuration reload");
                 }
+                OpenSettings(); await Task.Delay(250); ApplySettings(); await Task.Delay(250);
+                if (memoryStartup != null) Require(memoryStartup.IsEnabled && memoryStartup.ApplyCount == 1,
+                    "Saving unrelated settings must not move another copy's Run entry");
                 OpenSettings(); await Task.Delay(250); DeleteAccount(); CancelSettings(); await Task.Delay(250);
                 Require(committed.Accounts.Count == original + 1, "Cancel rolls back deletion");
                 // Test keyboard mode last: its cues legitimately persist while using the keyboard.
                 OpenSettings(); await Task.Delay(250);
                 await CheckKeyboardFocusNavigationAsync(); Capture(directory, "settings-keyboard-focus");
                 CancelSettings(); await Task.Delay(250);
-                MinimizeToTray(); Require(!window.IsVisible && tray.Visible && tray.Text == "MentoHUST4JNU", "Tray hides window and uses current product name");
+                MinimizeToTray(); Require(!window.IsVisible && tray.Visible && tray.Text.StartsWith("MentoHUST4JNU · ") && statusIcon != null, "Tray shows the connection state");
                 RestoreFromTray(); Require(window.IsVisible && !tray.Visible, "Tray restores window");
+                var alerts = new OutageTracker();
+                Func<int,bool,bool,TrayNotice> notice = (seconds, lost, restored) => alerts.Observe(TimeSpan.FromSeconds(seconds), lost, restored);
+                Require(notice(0,true,false) == TrayNotice.None && notice(29,true,false) == TrayNotice.None &&
+                    notice(30,true,false) == TrayNotice.Offline && notice(80,true,false) == TrayNotice.None &&
+                    notice(85,false,false) == TrayNotice.None && notice(90,false,true) == TrayNotice.Recovered &&
+                    notice(95,false,true) == TrayNotice.None, "Exactly one notice for a sustained outage and one on recovery");
+                Require(notice(100,true,false) == TrayNotice.None && notice(120,false,false) == TrayNotice.None &&
+                    notice(135,true,false) == TrayNotice.None && notice(140,false,true) == TrayNotice.None,
+                    "Short or uncertain outages should not cause tray notices");
                 await CheckDelayedMinimizeAsync();
                 File.WriteAllText(Path.Combine(directory, "checks.txt"), "WPF_UI_CHECKS_PASS\nSingle window; combo selection; draft editing; password reveal; validation; option sync; rollback; apply; tray.\nMinimum window; long adapter display; scrollbar commands; data package fields reachable.\n" +
                     "No programmatic click-style outlines; local Tab routing preserves keyboard focus cue.\n" +
@@ -1094,7 +1272,8 @@ namespace MentoHUST.Desktop
                     "Hotspot option defaults off; help tooltip opens; cancel rolls back; apply and reload preserve option. No hotspot action invoked by UI tests.\n" +
                     "Automatic tray delay: visible connected status for at least 500 ms; disconnect and manual restore cancel pending hide; disabled option leaves window visible. Isolated UI state only.\n" +
                     "Startup: account/parameter options enabled and synchronized; cancel has no registration effect; apply and reload use isolated memory registration.\n" +
-                    "Reconnect: defaults off; 30-second default; cancel rolls back; save/reload preserve option and custom wait.\n" +
+                    "Reconnect: both modes share the delay, default off, settings saved. Tray alerts are debounced and deduplicated.\n" +
+                    "Appearance: one light layout. Connected label and internet status independent. Report redaction, timing, EAP, environment advice and TXT snapshots checked.\n" +
                     (configuration == null ? "Memory preview: no configuration files changed.\n" : "Configuration mode: temporary config saved and reloaded; cancellation byte-identical.\n") +
                     "No registry settings or authentication packets were written.\n");
             } catch (Exception error) {
@@ -1187,6 +1366,31 @@ namespace MentoHUST.Desktop
                 await ToggleAuthenticationAsync(); await pending;
                 Require(client.Starts == 2 && !automaticAuthentication.IsPending,
                     "Manual start must cancel automatic waiting and start once itself");
+                await ToggleAuthenticationAsync();
+                committed.RetryStartup = true; committed.AutoReconnect = committed.AutoMinimize = false;
+                automaticAuthentication = new StartupAuthentication(40, 5);
+                reconnectionFactory = seconds => new AutomaticReconnection(0, 5, 90);
+                reconnectionProbe = (id, token) => Task.FromResult(new NetworkObservation { LinkUp = true });
+                var other = new AdapterInfo { Id = "other", Name = "Other adapter", CaptureAvailable = true };
+                Get<ComboBox>("AdapterChoice").ItemsSource = new[] { other }; Get<ComboBox>("AdapterChoice").SelectedIndex = 0;
+                automaticAdapterProbe = (id, token) => Task.FromResult(other);
+                await StartAutomaticallyAsync(true, Task.FromResult(0));
+                await Task.Delay(50);
+                Require(automaticAuthentication.ReadinessTimedOut && reconnection != null && !reconnection.LinkReady && client.Starts == 2,
+                    "Readiness timeout may not use a different adapter");
+                automaticAdapterProbe = (id, token) => Task.FromResult(new AdapterInfo { Id = id, Name = "Restored adapter", CaptureAvailable = true });
+                for (int n = 0; n < 100 && client.Starts == 2; n++) await Task.Delay(5);
+                Require(client.Starts == 3 && client.Request.AdapterKey == committed.DefaultAdapter &&
+                    ((AdapterInfo)Get<ComboBox>("AdapterChoice").SelectedItem).Id == committed.DefaultAdapter, "Lost saved adapter was not restored");
+                await ReceiveStateAsync(new AuthenticationEvent { State = AuthenticationState.Connected, Timestamp = DateTime.Now });
+                int successfulStarts = client.Starts;
+                await Task.Delay(40);
+                Require(reconnection == null && client.Starts == successfulStarts && Get<TextBlock>("AuthenticateLabel").Text == "断开认证",
+                    "Initial-only retries must finish on success and keep the connected action");
+                await ToggleAuthenticationAsync();
+                OnPower(null, new Microsoft.Win32.PowerModeChangedEventArgs(Microsoft.Win32.PowerModes.Resume));
+                await Task.Delay(30);
+                Require(client.Starts == successfulStarts && activeRequest == null, "Wake after disconnect must not start authentication");
                 File.WriteAllText(Path.Combine(directory, "checks.txt"), "WPF_AUTO_AUTH_CHECKS_PASS\nDelayed mock adapter; exact saved keys; shared StartAsync path once; duplicate request ignored; settings/manual start cancel pending automation; no manufactured success or early minimize.\nTemporary config and mock client only; no actual authentication, startup registry or hotspot action.\n");
             } catch (Exception error) { ExitCode = 1; File.WriteAllText(Path.Combine(directory, "checks.txt"), error.ToString()); }
             finally { authenticationRunning = false; window.Close(); }
@@ -1268,6 +1472,37 @@ namespace MentoHUST.Desktop
                 Require(Get<Button>("Authenticate").IsEnabled, "Backend failure must still allow cancelling reconnect");
                 await ToggleAuthenticationAsync();
                 Require(client.Starts == 3 && reconnection == null, "Unavailable backend can be cancelled without START");
+                client.Available = true;
+                currentState = AuthenticationState.Failed;
+                activeRequest = new AuthenticationRequest { AccountKey = committed.DefaultAccount, AdapterKey = testAdapter.Id };
+                committed.AutoReconnect = false; retryInitial = true; handledSuccess = false;
+                client.OnStart = token => Task.FromResult(0);
+                BeginReconnectionMonitoring(true);
+                for (int n = 0; n < 100 && !reconnection.IsWaiting; n++) await Task.Delay(5);
+                Require(reconnection.IsWaiting && reconnection.LinkReady && reconnection.SecondsLeft > 0, "First-login countdown missing");
+                Capture(directory, "retry-countdown");
+                Get<Button>("RetryNow").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                for (int n = 0; n < 100 && client.Starts < 4; n++) await Task.Delay(5);
+                Require(client.Starts == 4, "Retry now did not issue one request");
+                reconnection.Resume();
+                await Task.Delay(30);
+                Require(client.Starts == 4, "Wake may not duplicate a retry");
+                await ReceiveStateAsync(new AuthenticationEvent { State = AuthenticationState.Failed, Timestamp = DateTime.Now,
+                    Message = "$$ 系统提示: 当前账号不允许在此区域接入网络" });
+                Require(diagnostics.IsDenied && DiagnosticLog.IsDenialMessage(DiagnosticLog.Region), "Denial not recognized");
+                await ReceiveStateAsync(new AuthenticationEvent { State = AuthenticationState.Starting, Timestamp = DateTime.Now });
+                await ReceiveStateAsync(new AuthenticationEvent { State = AuthenticationState.Disconnected, Timestamp = DateTime.Now });
+                Require(denied && reconnection == null && activeRequest == null && client.Starts == 4 &&
+                    !authenticationRunning && currentState == AuthenticationState.Failed && Get<Button>("OpenSettings").IsEnabled,
+                    "Denial must leave a manual recovery path");
+                Capture(directory, "retry-paused");
+                foreach (var reason in new[] { "账号或密码错误", "账号已停用", "当前帐号不允许在该区域接入网络" }) {
+                    await ToggleAuthenticationAsync();
+                    await ReceiveStateAsync(new AuthenticationEvent { State = AuthenticationState.Failed, Timestamp = DateTime.Now,
+                        Message = "$$ 系统提示: " + reason });
+                    Require(denied && activeRequest == null && Get<Button>("OpenSettings").IsEnabled,
+                        "Rejected credentials and account restrictions must stop automatic recovery");
+                }
                 File.WriteAllText(Path.Combine(directory, "checks.txt"), "WPF_RECONNECTION_CHECKS_PASS\nDisabled and initial-failure protection; unplug waits; exact saved account/adapter; STOP then START; once-only success handling retained; cancel before/during START; unavailable backend remains cancellable.\nTemporary configuration and mock client only; no actual authentication, real network disruption, startup registration or hotspot action.\n");
             } catch (Exception error) { ExitCode = 1; File.WriteAllText(Path.Combine(directory, "checks.txt"), error.ToString()); }
             if (reconnection != null) { await reconnection.CancelAndWaitAsync(); reconnection = null; }

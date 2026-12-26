@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "EngineHost.h"
+#include "ObservedCode.h"
 #include <mutex>
 #include <stdexcept>
 #include <algorithm>
@@ -120,6 +121,15 @@ DWORD WINAPI ReadCommands(LPVOID context) {
 }
 
 CString LoadString(UINT id) { CString result; result.LoadString(id); return result; }
+void ObserveIncomingCode(const unsigned char* frame, unsigned int size) noexcept {
+    // Only EAP-Packet frames carry a Code. Never copy or forward the packet body.
+    auto code = ReceivedEapCode(frame, size);
+    if (!code) return;
+    try {
+        std::lock_guard<std::mutex> guard(outputLock);
+        WriteLine("EAP\t" + std::to_string(++eventNumber) + "\t" + std::to_string(code));
+    } catch (...) { /* Diagnostics cannot change the authentication decision. */ }
+}
 CString GetAppPath() { CString result(host->configPath.c_str()); int slash = result.ReverseFind('\\'); return result.Left(slash+1); }
 
 bool CMentoHUSTDlg::Initialize() {

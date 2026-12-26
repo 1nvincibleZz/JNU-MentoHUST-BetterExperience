@@ -38,6 +38,11 @@ public static class ReconnectionChecks
     {
         var unarmed = new ReconnectionPolicy(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(90));
         Require(Tick(unarmed, 500, true, false, AuthenticationState.Failed) == ReconnectionDecision.None, "First failed login must never be auto retried");
+        var noStart = new ReconnectionPolicy(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(90));
+        noStart.MarkAuthenticated(true);
+        Require(Tick(noStart, 0, true, null, AuthenticationState.Failed) == ReconnectionDecision.Waiting &&
+            Tick(noStart, 30, true, null, AuthenticationState.Failed) == ReconnectionDecision.Retry,
+            "No native grace when no START was sent");
         var p = Armed(); Tick(p, 0, true, true);
         Require(Tick(p, 5, true, false) == ReconnectionDecision.None && Tick(p, 10, true, false) == ReconnectionDecision.None,
             "Two NCSI misses must not trigger a retry");
@@ -48,7 +53,15 @@ public static class ReconnectionChecks
             "Retry exactly after configured delay");
         Require(Tick(p, 61, true, false) == ReconnectionDecision.Waiting && Tick(p, 179, true, false) == ReconnectionDecision.Waiting &&
             Tick(p, 180, true, false) == ReconnectionDecision.Retry, "Retry commands must be spaced by native recovery grace plus delay");
-        Require(Tick(p, 185, true, true) == ReconnectionDecision.None, "Internet recovery cancels pending retry");
+        Require(Tick(p, 300, true, false) == ReconnectionDecision.Waiting && Tick(p, 330, true, false) == ReconnectionDecision.Retry,
+            "Second interval doubles user delay and retains native grace");
+        Require(Tick(p, 335, true, true) == ReconnectionDecision.None, "Internet recovery cancels pending retry");
+        p = Armed();
+        Tick(p, 0, true, true, AuthenticationState.Failed);
+        p.RequestNow();
+        Require(Tick(p, 1, false, null, AuthenticationState.Failed) == ReconnectionDecision.WaitingForLink, "User retry must still respect link state");
+        p.Resume(TimeSpan.FromSeconds(800));
+        Require(Tick(p, 800, true, true, AuthenticationState.Failed) == ReconnectionDecision.Waiting, "Resume rechecks link before retry");
 
         p = Armed(); Tick(p, 0, true, null);
         Tick(p, 5, false, null); Tick(p, 10, false, null);
@@ -128,6 +141,24 @@ public static class ReconnectionChecks
         await Bounded(healthyProbe.Task);
         Require(probes > 2 && monitor.IsActive && starts == 1, "A temporary probe error must keep monitoring without causing START");
         await monitor.CancelAndWaitAsync();
+        monitor = new AutomaticReconnection(0, 5, 0);
+        var connectedBeforeReply = new TaskCompletionSource<bool>();
+        var reply = new TaskCompletionSource<bool>();
+        int started = 0;
+        monitor.Start(token => Task.FromResult(Network(true, null)), () => AuthenticationState.Failed, () => true,
+            async token => {
+                ++started;
+                using (token.Register(() => reply.TrySetCanceled())) {
+                    connectedBeforeReply.TrySetResult(true);
+                    await reply.Task;
+                }
+            }, message => { }, () => { });
+        await Bounded(connectedBeforeReply.Task);
+        var finish = monitor.FinishAfterRetryAsync();
+        Require(!reply.Task.IsCanceled && !finish.IsCompleted, "Success must wait for START reply");
+        reply.SetResult(true);
+        await Bounded(finish);
+        Require(started == 1 && !monitor.IsActive, "Initial retry must end after its own reply");
     }
     private static async Task Bounded(Task task)
     { if (await Task.WhenAny(task, Task.Delay(2000)) != task) throw new Exception("Mock test timed out"); await task; }

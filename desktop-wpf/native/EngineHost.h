@@ -13,6 +13,7 @@
 
 CString LoadString(UINT id);
 CString GetAppPath();
+void ObserveIncomingCode(const unsigned char* frame, unsigned int size) noexcept;
 int DecodeRuijie(char* dst, const char* src);
 
 // Compatibility boundary for unchanged CProcess. This window is never displayed.

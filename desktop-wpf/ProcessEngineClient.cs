@@ -74,6 +74,15 @@ namespace MentoHUST.Desktop
                         if (fields[2] == "OK") completion.TrySetResult(Decode(fields[3]));
                         else if (fields[2] == "ERROR") completion.TrySetException(new InvalidOperationException(Decode(fields[3])));
                         else throw new InvalidDataException("无效的后台回复。");
+                    } else if (fields.Length == 3 && fields[0] == "EAP") {
+                        long sequence; int code;
+                        if (!long.TryParse(fields[1], out sequence) || sequence <= lastEvent ||
+                            !int.TryParse(fields[2], out code) || code < 1 || code > 4)
+                            throw new InvalidDataException("无效的认证诊断事件。");
+                        lastEvent = sequence;
+                        var handler = ProtocolObserved;
+                        if (handler != null) handler(this, new AuthenticationEvent {
+                            ReceivedCode = code, Sequence = sequence, Timestamp = DateTime.Now });
                     } else if (fields.Length == 4 && fields[0] == "EVENT") {
                         long sequence; int state;
                         if (!long.TryParse(fields[1], out sequence) || sequence <= lastEvent || !int.TryParse(fields[2], out state) || state < 0 || state > 6)
@@ -85,13 +94,14 @@ namespace MentoHUST.Desktop
             } catch (Exception error) {
                 IsAvailable = false; ready.TrySetException(error);
                 lock (gate) { foreach (var item in replies.Values) item.TrySetException(error); replies.Clear(); }
-                if (!shuttingDown) { Publish(AuthenticationState.Failed, error.Message, lastEvent + 1); Terminate(); }
+                if (!shuttingDown) { Publish(AuthenticationState.Failed, error.Message, 0, error); Terminate(); }
             }
         }
-        private void Publish(AuthenticationState state, string message, long sequence)
+        public event EventHandler<AuthenticationEvent> ProtocolObserved;
+        private void Publish(AuthenticationState state, string message, long sequence, Exception fault = null)
         {
             var handler = StateChanged;
-            if (handler != null) handler(this, new AuthenticationEvent { State = state, Message = message, Timestamp = DateTime.Now, Sequence = sequence });
+            if (handler != null) handler(this, new AuthenticationEvent { State = state, Message = message, Timestamp = DateTime.Now, Sequence = sequence, Fault = fault });
         }
         private async Task<T> Bounded<T>(Task<T> work, CancellationToken cancellation, int milliseconds)
         {

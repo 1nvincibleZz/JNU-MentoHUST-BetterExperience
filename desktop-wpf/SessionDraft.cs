@@ -25,6 +25,7 @@ namespace MentoHUST.Desktop
         public ObservableCollection<AccountDraft> Accounts = new ObservableCollection<AccountDraft>();
         public bool AutoRun, AutoAuthenticate, AutoMinimize, BindMac, UsePackage, HotspotAfterSuccess, AutoReconnect;
         public int ReconnectDelaySeconds = 30;
+        public bool RetryStartup, NotifyChanges;
         public int Multicast = 1, Dhcp, Timeout = 8, EchoTime = 20, Reconnect;
         public string PackagePath = "", DefaultAccount = "", DefaultAdapter = "";
 
@@ -33,6 +34,7 @@ namespace MentoHUST.Desktop
             var copy = new SessionDraft {
                 AutoRun = AutoRun, AutoAuthenticate = AutoAuthenticate, AutoMinimize = AutoMinimize,
                 AutoReconnect = AutoReconnect, ReconnectDelaySeconds = ReconnectDelaySeconds,
+                RetryStartup = RetryStartup, NotifyChanges = NotifyChanges,
                 BindMac = BindMac, UsePackage = UsePackage, HotspotAfterSuccess = HotspotAfterSuccess, Multicast = Multicast, Dhcp = Dhcp,
                 Timeout = Timeout, EchoTime = EchoTime, Reconnect = Reconnect,
                 PackagePath = PackagePath, DefaultAccount = DefaultAccount, DefaultAdapter = DefaultAdapter
