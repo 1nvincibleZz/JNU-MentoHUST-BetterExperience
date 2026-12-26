@@ -5,7 +5,7 @@
         TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
   <Grid Background="#F3F8FE">
     <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="42"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <Grid ClipToBounds="True">
+    <Grid x:Name="MainContent" ClipToBounds="True">
       <Grid x:Name="HomePage" Background="#F3F8FE">
         <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -46,7 +46,19 @@
             <Grid Grid.Row="5" Grid.ColumnSpan="3" Margin="0,12,0,0">
               <Grid.RowDefinitions><RowDefinition Height="1"/><RowDefinition Height="38"/><RowDefinition/></Grid.RowDefinitions>
               <Border Background="#E1EAF5"/>
-              <Grid Grid.Row="1"><TextBlock Text="运行日志" FontSize="12" FontWeight="SemiBold"/><StackPanel Orientation="Horizontal" HorizontalAlignment="Right"><Button x:Name="ImportConfiguration" Content="导入配置" FontSize="10.5" Style="{StaticResource Quiet}"/><Button x:Name="ClearLog" Content="清空" FontSize="10.5" Style="{StaticResource Quiet}"/></StackPanel></Grid>
+              <Grid Grid.Row="1">
+                <TextBlock Text="运行日志" FontSize="12" FontWeight="SemiBold"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                  <Button x:Name="ImportConfiguration" Content="导入配置" FontSize="10.5" Style="{StaticResource Quiet}"/>
+                  <Button x:Name="OpenReport" FontSize="11" Style="{StaticResource Quiet}" AutomationProperties.Name="报错反馈">
+                    <StackPanel Orientation="Horizontal">
+                      <Ellipse x:Name="ErrorDot" Width="6" Height="6" Margin="0,0,5,0" Fill="#E44D67" Visibility="Collapsed"/>
+                      <TextBlock Text="报错反馈"/>
+                    </StackPanel>
+                  </Button>
+                  <Button x:Name="ClearLog" Content="清空" FontSize="10.5" Style="{StaticResource Quiet}"/>
+                </StackPanel>
+              </Grid>
               <Border Grid.Row="2" Background="#F7FAFE" CornerRadius="8" Padding="8,3">
               <Grid>
               <ListBox x:Name="LogList" BorderThickness="0" Background="Transparent" FontSize="10.5" Foreground="#536E90" IsTabStop="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -177,5 +189,44 @@
     </Grid>
     <Grid Grid.Row="1" Margin="18,0"><TextBlock Text="忠 信 笃 敬" FontFamily="STXingkai" FontSize="16" Foreground="#6393C7"/><TextBlock Text="—  JINAN UNIVERSITY" FontFamily="Segoe UI" FontSize="10" Foreground="#85A9D0" HorizontalAlignment="Right"/></Grid>
     <Border Grid.Row="2" Visibility="Collapsed"><TextBlock x:Name="ConfigurationStatus" FontSize="10"/></Border>
+    <Grid x:Name="ReportPage" Grid.RowSpan="3" Visibility="Collapsed" Background="#F3F8FE" KeyboardNavigation.TabNavigation="Cycle">
+      <Grid Margin="18,12,18,16">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="40"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+          <RowDefinition Height="36"/><RowDefinition Height="*"/><RowDefinition Height="36"/><RowDefinition Height="38"/>
+        </Grid.RowDefinitions>
+        <TextBlock Text="报错反馈" FontSize="17" FontWeight="SemiBold"/>
+        <Button x:Name="CloseReport" Content="返回首页" HorizontalAlignment="Right" Style="{StaticResource Quiet}"/>
+        <Border Grid.Row="1" Background="White" CornerRadius="10" Padding="14,11" BorderThickness="1" BorderBrush="#DDEAF8" Margin="0,6,0,12">
+          <StackPanel>
+            <TextBlock x:Name="ReportTitle" TextWrapping="Wrap" FontSize="14" FontWeight="SemiBold"/>
+            <TextBlock x:Name="ReportHint" TextWrapping="Wrap" FontSize="12" Foreground="#506B89" Margin="0,5,0,0" LineHeight="19"/>
+          </StackPanel>
+        </Border>
+        <Grid Grid.Row="2">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="1.3*"/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="25"/><RowDefinition Height="36"/></Grid.RowDefinitions>
+          <TextBlock Text="校区" FontSize="12"/><TextBlock Grid.Column="2" Text="接入地点" FontSize="12"/><TextBlock Grid.Column="4" Text="官方锐捷测试" FontSize="12"/>
+          <ComboBox x:Name="ReportCampus" Grid.Row="1" SelectedIndex="0" FontSize="12" AutomationProperties.Name="校区">
+            <ComboBoxItem Content="选填"/><ComboBoxItem Content="石牌"/><ComboBoxItem Content="番禺"/><ComboBoxItem Content="珠海"/><ComboBoxItem Content="广园东"/><ComboBoxItem Content="深圳"/><ComboBoxItem Content="其他"/>
+          </ComboBox>
+          <ComboBox x:Name="ReportLocation" Grid.Row="1" Grid.Column="2" SelectedIndex="0" FontSize="12" AutomationProperties.Name="接入地点">
+            <ComboBoxItem Content="选填"/><ComboBoxItem Content="宿舍"/><ComboBoxItem Content="教学楼"/><ComboBoxItem Content="办公区"/><ComboBoxItem Content="其他"/>
+          </ComboBox>
+          <ComboBox x:Name="ReportOfficial" Grid.Row="1" Grid.Column="4" SelectedIndex="0" FontSize="12" AutomationProperties.Name="官方锐捷测试">
+            <ComboBoxItem Content="未测试"/><ComboBoxItem Content="可以联网"/><ComboBoxItem Content="相同报错"/><ComboBoxItem Content="其他报错"/>
+          </ComboBox>
+        </Grid>
+        <TextBlock Grid.Row="3" Text="反馈内容预览" FontWeight="SemiBold" FontSize="12"/>
+        <Button x:Name="RefreshReport" Grid.Row="3" Content="刷新日志" Style="{StaticResource Quiet}" HorizontalAlignment="Right" FontSize="11"/>
+        <TextBox x:Name="ReportPreview" Grid.Row="4" IsReadOnly="True" Height="Auto" Background="White" FontSize="12" Padding="10" VerticalContentAlignment="Top" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="反馈内容预览"/>
+        <TextBlock Grid.Row="5" x:Name="ReportStatus" Foreground="#506B89" FontSize="11" TextWrapping="Wrap"/>
+        <Grid Grid.Row="6">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="1.4*"/></Grid.ColumnDefinitions>
+          <Button x:Name="SaveReport" Content="保存为 TXT"/>
+          <Button x:Name="CopyReport" Grid.Column="2" Content="复制反馈内容" Style="{StaticResource Primary}"/>
+        </Grid>
+      </Grid>
+    </Grid>
   </Grid>
 </Window>

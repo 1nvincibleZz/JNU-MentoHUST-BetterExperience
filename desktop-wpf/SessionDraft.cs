@@ -52,6 +52,7 @@ namespace MentoHUST.Desktop
 
     public sealed class AdapterInfo
     {
+        public System.Net.NetworkInformation.NetworkInterfaceType InterfaceType { get; set; }
         public string Id { get; set; }
         public string Name { get; set; }
         public bool CaptureAvailable { get; set; }

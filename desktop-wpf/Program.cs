@@ -91,7 +91,7 @@ namespace MentoHUST.Desktop
         }
     }
 
-    public sealed class DesktopController
+    public sealed partial class DesktopController
     {
         private readonly Window window;
         private IAuthenticationClient authentication = new UnavailableAuthenticationClient();
@@ -134,6 +134,10 @@ namespace MentoHUST.Desktop
         private T Get<T>(string name) where T : FrameworkElement { return (T)window.FindName(name); }
         private void Click(string name, RoutedEventHandler action) { Get<Button>(name).Click += action; }
         private void Log(string text, AuthenticationState? state = null) {
+            if (diagnostics.Record(text, state)) {
+                Get<System.Windows.Shapes.Ellipse>("ErrorDot").Visibility = Visibility.Visible;
+                if (ReportVisible) Get<TextBlock>("ReportStatus").Text = "有新的报错，点击「刷新日志」查看。";
+            }
             var list = Get<ListBox>("LogList"); list.Items.Insert(0, new LogEntry(text, state));
             while (list.Items.Count > 200) list.Items.RemoveAt(list.Items.Count - 1);
         }
@@ -201,7 +205,7 @@ namespace MentoHUST.Desktop
             Click("Apply", delegate { ApplySettings(); });
             Click("AddAccount", delegate { AddAccount(); });
             Click("DeleteAccount", delegate { DeleteAccount(); });
-            Click("ClearLog", delegate { Get<ListBox>("LogList").Items.Clear(); });
+            BindReport();
             Click("RevealPassword", delegate { RevealPassword(); });
             Click("ToTray", delegate { MinimizeToTray(); });
             Click("ImportConfiguration", delegate { ImportConfiguration(); });
@@ -223,6 +227,9 @@ namespace MentoHUST.Desktop
             Get<CheckBox>("ParameterAutoRun").Checked += delegate { SynchronizeAutoRun(true); };
             Get<CheckBox>("ParameterAutoRun").Unchecked += delegate { SynchronizeAutoRun(true); };
             window.PreviewKeyDown += delegate(object sender, KeyEventArgs e) {
+                if (e.Key == Key.Escape && ReportVisible && !ReportFields.Any(name => Get<ComboBox>(name).IsDropDownOpen)) {
+                    CloseReport(); e.Handled = true; return;
+                }
                 if (e.Key == Key.Escape && settingsVisible && !transitioning) {
                     string[] combos = { "AccountChoice", "AdapterChoice", "Multicast", "Dhcp" };
                     if (combos.Any(name => Get<ComboBox>(name).IsDropDownOpen)) return;
@@ -320,8 +327,8 @@ namespace MentoHUST.Desktop
             Get<TextBlock>("AuthenticateLabel").Text = cancellingReconnection ? "正在断开…" : waiting ? "取消重连" : authenticationBusy ? "请稍候…" : authenticationRunning ? "断开认证" : "开始认证";
             Get<TextBlock>("EngineStatus").Text = nativeClient == null ? (enableEngine ? "认证服务不可用" : "界面预览") : !authentication.IsAvailable ? "认证服务不可用" :
                 currentState == AuthenticationState.Connected ? "校园网已连接" : authenticationRunning ? "认证进行中" : "点击开始认证";
-            string[] labels = { "未认证", "寻找服务器", "发送账号", "验证中", "获取 IP", "已认证", "认证失败" };
-            Get<TextBlock>("StateText").Text = labels[(int)currentState];
+            Get<TextBlock>("StateText").Text = DiagnosticLog.Stage(currentState);
+            if (currentState == AuthenticationState.Failed) Get<TextBlock>("EngineStatus").Text = "请查看「报错反馈」";
             if (waiting) {
                 Get<TextBlock>("EngineStatus").Text = "等待网络恢复后自动重连";
                 Get<TextBlock>("StateText").Text = "等待重连";
@@ -414,6 +421,7 @@ namespace MentoHUST.Desktop
                     authenticationRunning = true; handledSuccess = false;
                     hotspot.BeginSession(committed.HotspotAfterSuccess, adapter.Id);
                     activeRequest = new AuthenticationRequest { AccountKey = committed.DefaultAccount, AdapterKey = adapter.Id };
+                    diagnostics.Begin(committed, adapter, automaticStart, false);
                     await authentication.StartAsync(activeRequest, CancellationToken.None);
                 }
             } catch (Exception error) { activeRequest = null; hotspot.Cancel(); authenticationRunning = false; currentState = AuthenticationState.Failed; Log(error.Message, AuthenticationState.Failed); }
@@ -462,6 +470,7 @@ namespace MentoHUST.Desktop
                 token.ThrowIfCancellationRequested();
                 if (closing || cancellingReconnection || activeRequest == null) return;
                 currentState = AuthenticationState.Starting; authenticationRunning = true;
+                diagnostics.Begin(committed, Get<ComboBox>("AdapterChoice").SelectedItem as AdapterInfo, false, true);
                 await authentication.StartAsync(request, token);
             } finally { authenticationBusy = false; if (!closing) UpdateAuthenticationControls(); }
         }
@@ -752,7 +761,7 @@ namespace MentoHUST.Desktop
                 // Give the connected status a render opportunity, then keep it visible for half a second.
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
                 await Task.Delay(500);
-                if (version == automaticMinimizeVersion && !closing && authenticationRunning &&
+                if (version == automaticMinimizeVersion && !closing && !ReportVisible && authenticationRunning &&
                     currentState == AuthenticationState.Connected && committed.AutoMinimize && window.IsVisible)
                     MinimizeToTray();
             } catch (Exception error) { if (!closing) Log("收起到托盘失败：" + error.Message); }
@@ -955,6 +964,7 @@ namespace MentoHUST.Desktop
                 Require(!committed.AutoReconnect && committed.ReconnectDelaySeconds == 30, "Reconnect defaults off with 30-second wait");
                 double originalWidth = window.Width, originalHeight = window.Height;
                 window.Width = window.MinWidth; window.Height = window.MinHeight; await Task.Delay(100);
+                CheckFeedback(directory);
                 Require(Get<ListBox>("LogList").ActualHeight >= 40, "Minimum window keeps logs readable");
                 Capture(directory, "home-compact"); window.Width = originalWidth; window.Height = originalHeight; await Task.Delay(100);
                 var adapterChoice = Get<ComboBox>("AdapterChoice"); var originalAdapters = adapterChoice.ItemsSource; var originalAdapter = adapterChoice.SelectedItem;
